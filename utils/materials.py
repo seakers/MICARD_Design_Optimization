@@ -18,12 +18,25 @@ MATERIALS = {
     "carbon_fiber": Material("carbon_fiber", 1600.0,  70.0e9,  600.0e6),
 }
 
-# Preset tube cross-sections: (outer_diameter_m, wall_thickness_m)
+# Preset tube cross-sections: (outer_diameter_m, wall_thickness_m), smallest
+# first. The tube_i gene indexes this list, so reordering it changes what
+# saved gene vectors decode to (saved Design JSON stores the sizes, not the
+# index, and is unaffected). Every material can use every size; the
+# structural checks reject cross-sections too weak for the load.
+# TODO(revisit): move tube sizes (and per-material availability, cost, stock
+# lengths) into an editable parts catalog like the motors, so an SME can
+# change them without touching code [MICARD 2.0.3].
 TUBE_PRESETS = [
-    (0.040, 0.002),
-    (0.060, 0.003),
-    (0.080, 0.003),
-    (0.100, 0.004),
+    (0.020, 0.0010),
+    (0.025, 0.0010),
+    (0.025, 0.0015),
+    (0.030, 0.0015),
+    (0.040, 0.0015),
+    (0.040, 0.0020),
+    (0.050, 0.0020),
+    (0.060, 0.0030),
+    (0.080, 0.0030),
+    (0.100, 0.0040),
 ]
 
 DEFAULT_MATERIAL = "aluminum"

@@ -2,27 +2,33 @@
 
 Uses a fixed max-length + active-length + padding scheme so random search,
 GA, and PPO can all operate on the same representation [design_repair 6].
-The gene layout per slot is: [motor_idx, orientation_idx, link_len, tube_idx].
+The gene layout per slot is:
+[motor_idx, orientation_idx, link_len, tube_idx, material_idx].
 """
 import numpy as np
 
 from utils.design import Design, Segment, ORIENTATIONS
-from utils.materials import TUBE_PRESETS, DEFAULT_MATERIAL
+from utils.materials import MATERIALS, TUBE_PRESETS, get_material
 
 
 class DesignSpace:
+    # Genes per joint slot: motor, orientation, link length, tube, material.
+    SLOT_GENES = 5
+
     def __init__(self, catalog, max_joints=7, min_joints=4,
                  link_len_range=(0.05, 1.0), n_ports=7,
-                 material=DEFAULT_MATERIAL):
+                 materials=None):
         self.catalog = catalog
         self.max_joints = max_joints
         self.min_joints = min_joints
         self.link_len_range = link_len_range
         self.n_ports = n_ports          # 7 mounting points on the platform [MICARD scenario]
-        self.material = material
+        # Link materials the material_i gene chooses from (default: all of them).
+        self.materials = tuple(get_material(m).name for m in (materials or MATERIALS))
         self.n_orient = len(ORIENTATIONS)
         self.n_motors = len(catalog)
         self.n_tubes = len(TUBE_PRESETS)
+        self.n_materials = len(self.materials)
 
     def build_gene_space(self):
         """Return a list of gene descriptors (drop-in for optimizer loops [random_search 5])."""
@@ -41,6 +47,8 @@ class DesignSpace:
                           "range": list(self.link_len_range)})
             space.append({"name": f"tube_{i}", "type": "discrete",
                           "range": list(range(self.n_tubes))})
+            space.append({"name": f"material_{i}", "type": "discrete",
+                          "range": list(range(self.n_materials))})
         return space
 
     def decode(self, genes):
@@ -49,19 +57,20 @@ class DesignSpace:
         active_length = int(genes[1])
         segments = []
         for i in range(active_length):
-            offset = 2 + i * 4
+            offset = 2 + i * self.SLOT_GENES
             motor_idx = int(genes[offset]) % self.n_motors
             orient_idx = int(genes[offset + 1]) % self.n_orient
             link_len = float(np.clip(genes[offset + 2], *self.link_len_range))
             tube_idx = int(genes[offset + 3]) % self.n_tubes
             outer_d, wall = TUBE_PRESETS[tube_idx]
+            material = self.materials[int(genes[offset + 4]) % self.n_materials]
             segments.append(Segment(
                 motor=self.catalog[motor_idx],
                 orientation=ORIENTATIONS[orient_idx],
                 link_length_m=link_len,
                 tube_outer_d_m=outer_d,
                 tube_wall_m=wall,
-                material=self.material,
+                material=material,
             ))
         return Design(segments=segments, base_port=base_port)
 
@@ -76,4 +85,5 @@ class DesignSpace:
             genes.append(rng.integers(0, self.n_orient))
             genes.append(rng.uniform(lo, hi))
             genes.append(rng.integers(0, self.n_tubes))
+            genes.append(rng.integers(0, self.n_materials))
         return np.array(genes, dtype=float)

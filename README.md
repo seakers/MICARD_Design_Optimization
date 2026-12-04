@@ -46,8 +46,19 @@ run can be reconstructed later.
 - `DesignSpace` (`utils/design_space.py`): encodes/decodes designs as a **fixed-length
   gene vector** so random search, the GA, and PPO can all operate on one shared
   representation. Layout: `[base_port, active_length, (motor_idx, orient_idx,
-  link_len, tube_idx) × max_joints]`. `decode()` only reads the first `active_length`
-  slots, so unused slots act as padding for variable-length (4–7 DoF) arms.
+  link_len, tube_idx, material_idx) × max_joints]`. `decode()` only reads the first
+  `active_length` slots, so unused slots act as padding for variable-length (4–7 DoF) arms.
+- Each link picks its own tube size and material:
+  - **Tube sizes** come from `TUBE_PRESETS` in `utils/materials.py`, ten sizes from
+    20 × 1 mm to 100 × 4 mm (outer diameter × wall).
+  - **Materials** come from `MATERIALS` in the same file: aluminium, steel, ABS and
+    carbon fibre. `--materials` limits which ones the optimizer may choose.
+  - Any material can use any size. The `yield` and `deflection` constraints reject a
+    tube that is too thin for its load.
+  - *To revisit:* tube sizes are hard-coded in `utils/materials.py`. They should move
+    into an editable parts catalog like the motors, with which sizes each material
+    comes in, cost and stock lengths, so a subject-matter expert can change them
+    without editing code.
 
 ## Optimizers
 
@@ -90,15 +101,36 @@ without touching the optimizers [3]:
 - `evaluation/conditioning.py` — registers a `"conditioning"` metric that calls an
   external `micard-metrics` service (trac_ik-backed) over a Unix socket to sample
   configurations and compute manipulability (`w`, the Yoshikawa index), `k_inv`,
-  `k_min`, and collision fraction [6]. The objective metric is a single config value
-  (`CONDITIONING_CONFIG["objective_metric"]`) [6]. If the service is unreachable, it
-  degrades gracefully and returns `{}`, leaving a placeholder manipulability metric
-  authoritative [6].
+  `k_min`, and collision fraction [6], plus the service's torque-limited **static and
+  dynamic measures**: payload capacity, whether the configured payload is held,
+  joint torque utilization, gravity effort, dynamic manipulability (`w_dyn`) and
+  guaranteed acceleration. The static/dynamic measures need the `<inertial>` data
+  `urdf_export` writes and are only as good as the catalog's `nominal_torque_nm`
+  (the URDF joint effort limit). `CONDITIONING_CONFIG` sets:
+  - `objective_metric` — which per-configuration value becomes `manipulability`:
+    `w`, `k_inv`, `k_min`, or the inertia-aware `w_dyn` / `acceleration_radius` [6].
+  The payload, gravity, task direction and obstacles come from the problem config's scenario
+  (see below), re-expressed in the frame of the mount port each design chose.
+
+  If the service is unreachable, it degrades gracefully and returns `{}`, leaving a
+  placeholder manipulability metric authoritative [6].
 - `evaluation/reachability_screen.py` — a **second, higher-fidelity stage** run only
   on the final exported Pareto designs (not the whole sweep). One batched
   `/optimize_at_poses` call checks reachability + best-conditioned config against the
-  scenario's fixed targets: six surface mounting ports, one side port, and an ORU
-  pickup pose [11].
+  problem config's pick-and-place `targets`, from the mount port the design chose.
+  It reports conditioning quality
+  only; reach and payload feasibility are enforced during the sweep by `targets.py`.
+- `evaluation/targets.py` — registers a `"targets"` metric that runs **for every
+  design**: one `/optimize_at_poses` call over the same pick-and-place targets with the
+  service's `effort` objective carrying `payload_kg`, i.e. the least-torque reachable
+  configuration at each target. Emits `target_reach_fraction`,
+  `target_worst_utilization` (max joint torque / rated torque with the payload,
+  over reachable targets), `target_payload_capacity_min` (weakest target;
+  unreachable counts as 0 kg), and per-target `target_reachable` /
+  `target_payload_capacity` keyed by target name. With no `targets` in the problem
+  config it emits nothing and the `targets`/`payload` constraints are off. Costs roughly 0.2–1.2 s
+  per design, so it dominates evaluation time on large GA budgets. A failure for one
+  design while the service is up reports worst-case values, never a pass.
 - `evaluation/problem.py` (`RobotArmProblem` + `ProblemConfig`) — the shared
   evaluation entry point all three optimizers call. **Objectives and constraints are
   config-driven**: they come from a `ProblemConfig` passed in at construction, with
@@ -119,9 +151,32 @@ without touching the optimizers [3]:
     - `yield`: `lower_bound` on `min_yield_margin` at 0 (margin below 0 means stress
       exceeded the allowable) [2][12].
     - `deflection`: `upper_bound` on `max_deflection_ratio` at the 1% limit [2][12].
-    - `reach`: `lower_bound` on `abs_reach_m` vs. the 2 m ORU-retrieval distance [2][4].
+    - The `yield` and `deflection` metrics come from `evaluation/structural.py`, a
+      static worst-case check:
+      - **Pose:** the arm is held fully outstretched at right angles to gravity, the
+        pose with the largest gravity load on every link.
+      - **Loads:** the problem's gravity (standard gravity if it gives none) and its
+        heaviest payload at the tip.
+      - **Model:** each link is a cantilever clamped at its own joint. It bends under
+        its own tube weight plus the weight of the motors, tubes and payload further
+        out, each at its real distance from that joint.
+      - **Not modelled:** acceleration loads, twisting, and flex in the joints and
+        brackets. In zero g the static load is zero, so every tube passes this check.
+    - *(removed)* `reach`: the placeholder `abs_reach_m ≥ 2 m` check is superseded by
+      `targets`. `abs_reach_m` is still emitted, so a config can add it back.
     - `dof`: `lower_bound` on `dof` at 1, as a flat `1.0` flag (zero-joint designs have
       no meaningful gradient) [2].
+    - `targets`: `lower_bound` on `target_reach_fraction` at 1.0 — every pick-and-place
+      target reachable; the violation is the fraction missed.
+    - `payload`: `upper_bound` on `target_worst_utilization` at 1.0 — at every
+      reachable target the most-loaded joint needs at most its rated torque to hold the
+      arm plus `payload_kg` (with no `payload_kg`, just the arm). Utilization is used
+      instead of payload capacity because capacity floors at 0 kg for every arm that
+      can't hold itself, which leaves the optimizer no gradient. A constraint's
+      `limit`/`scale` may also name `"payload_kg"` instead of a number.
+
+    `targets` and `payload` carry `"skip_if_missing": true`: without the micard-metrics
+    service they are not enforced (a warning is printed) instead of failing the run.
 
     > **Note:** the original single `structural` constraint has been split into two
     > uniform bound constraints, `yield` + `deflection`, so every constraint now follows
@@ -160,14 +215,69 @@ built-in defaults (which match the original mission setup); pass a file to custo
      "limit": 0.0, "scale": 1.0, "default": 1.0, "clip": [0.0, 1.0]},
     {"name": "deflection", "type": "upper_bound", "metric": "max_deflection_ratio",
      "limit": 0.01, "scale": 1.0, "default": 0.0, "clip": [0.0, 1.0]},
-    {"name": "reach", "type": "lower_bound", "metric": "abs_reach_m",
-     "limit": 2.0, "scale": 2.0, "default": 0.0, "clip": [0.0, 1.0]},
     {"name": "dof", "type": "lower_bound", "metric": "dof",
-     "limit": 1.0, "scale": 1.0, "default": 0.0, "graded": false}
+     "limit": 1.0, "scale": 1.0, "default": 0.0, "graded": false},
+    {"name": "targets", "type": "lower_bound", "metric": "target_reach_fraction",
+     "limit": 1.0, "scale": 1.0, "default": 0.0, "clip": [0.0, 1.0],
+     "skip_if_missing": true},
+    {"name": "payload", "type": "upper_bound", "metric": "target_worst_utilization",
+     "limit": 1.0, "scale": 50.0, "default": 0.0, "clip": [0.0, 1.0],
+     "skip_if_missing": true}
+  ],
+  "payload_kg": 0.25,
+  "gravity": [0.0, 0.0, -9.80665],
+  "task_dir": [0.0, 0.0, -1.0],
+  "mount_ports": [
+    {"name": "port_a", "position": [-0.35, 0.0, 0.0], "rpy": [0.0, 0.0, 0.0]},
+    {"name": "port_b", "position": [0.35, 0.0, 0.0], "rpy": [0.0, 0.0, 0.0], "touches": ["deck"]}
+  ],
+  "targets": [
+    {"name": "port_a", "position": [-0.35, 0.0, 0.0], "rpy": [0.0, 0.0, 0.0]},
+    {"name": "port_b", "position": [0.35, 0.0, 0.0], "rpy": [0.0, 0.0, 0.0]},
+    {"name": "pickup", "position": [0.9, 0.2, 0.3], "rpy": [0.0, 0.0, 0.0], "payload_kg": 0.5}
+  ],
+  "obstacles": [
+    {"name": "deck", "position": [0.0, 0.0, -0.025], "box": [1.4, 0.875, 0.05]}
   ],
   "feasibility_tol": 1e-9
 }
 ```
+
+(The scenario values above illustrate the format only; nothing in the code supplies
+them. The caller defines the scenario.)
+
+**Scenario fields** (all poses in one shared world frame, Z up — micard-design-team
+builds them from a project's `environment.json`; see `evaluation/scenario.py`). There
+are no built-in values: without `targets` the `targets`/`payload` constraints are off,
+and without `mount_ports` the base sits at the world origin. `rpy` is fixed-axis
+roll-pitch-yaw in radians (URDF's convention, = micard-env's Z·Y·X `rotation_deg`).
+- `mount_ports` — `{name, position, rpy, touches?}` poses the arm's base can mount at;
+  the base's +Z is the pose's +Z (the mount's outward surface normal). `touches` names
+  the obstacles the base sits on, so the first link resting against that surface isn't
+  a collision. The design's `base_port` gene picks one, so their count replaces
+  `--n-ports`.
+- `targets` — `{name, position, rpy?, payload_kg?}` target poses in **micard-env's
+  work-target convention: the tool approaches along the target's −Z**, so
+  `rpy: [0, 0, 0]` approaches straight down. The URDF keeps the standard `tool0` (+Z
+  out of the tool), and each target is converted to the `tool0` pose that reaches it
+  (a 180° turn about the target's X). `payload_kg` is what
+  the arm holds at that target. A target named like the chosen mount port is skipped
+  (the arm can't reach the port it's bolted to).
+  *Known gap (to revisit):* micard-env payload pickup/drop-off points have no approach
+  orientation, so they arrive without `rpy` and are treated as identity (straight
+  down), which is not the same as "any orientation".
+- `obstacles` — `{name, position, rpy?}` plus exactly one of `box: [L, W, H]` (full
+  extents), `cylinder: [radius, length]` (along Z), `sphere: radius` or `mesh: <path
+  the metrics service can open>` (with optional `up_axis: "y"` and `mesh_scale`,
+  applied before the pose). Registered
+  with micard-metrics (collision checking on), in each design's mount frame.
+- `payload_kg` — default mass for targets without their own `payload_kg`;
+  `--payload-kg` overrides it. The configuration-sampling conditioning stage uses the
+  heaviest payload in the scenario.
+- `gravity` — `[x, y, z]` in m/s²; `null` uses the service default, Earth gravity along
+  −Z. `[0, 0, 0]` for orbit.
+- `task_dir` — direction the task works along (e.g. the insertion axis); alpha/beta and
+  the acceleration measures are taken along it. `null` leaves those out.
 
 **Objective fields:** `metric` (any produced metric key) and `direction` (`"min"` or `"max"`).
 
@@ -181,11 +291,18 @@ built-in defaults (which match the original mission setup); pass a file to custo
 - `clip` — `[low, high]` bounds on the final graded violation (default `[0.0, 1.0]`).
 - `graded` — if `false`, any violation collapses to a flat `1.0` flag (used by `dof`).
 
-Usable metric keys (anything the registered metrics emit): `manipulability`, `manipulability_max` [9][6], `cost` [7], `weight`, `motor_mass_kg`, `link_mass_kg` [13], `abs_reach_m`, `workspace_volume_m3` [4], `struct_feasible`, `struct_mass_kg`, `max_deflection_ratio`, `min_yield_margin` [12], `power_proxy` [10], conditioning extras (`cond_w_mean`, `cond_k_inv_mean`, `cond_k_min_mean`, `cond_collision_fraction`) when the service is up [6], plus the special `dof` design attribute.
+Usable metric keys (anything the registered metrics emit): `manipulability`, `manipulability_max` [9][6], `cost` [7], `weight`, `motor_mass_kg`, `link_mass_kg` [13], `abs_reach_m`, `workspace_volume_m3` [4], `struct_feasible`, `struct_mass_kg`, `max_deflection_ratio`, `min_yield_margin`, `struct_payload_kg`, `struct_gravity_mps2` [12], `power_proxy` [10], conditioning extras (`cond_w_mean`, `cond_k_inv_mean`, `cond_k_min_mean`, `cond_collision_fraction`) when the service is up [6], static/dynamic extras when the service is up (`payload_capacity_mean`/`_min`/`_max`, `holds_payload_fraction`, `worst_utilization_mean`/`_max`, `effort_mean`, `w_dyn_mean`, `acceleration_radius_mean`, `max_acceleration_mean`, `limiting_joint_most_common`, `cond_total_mass_kg`), plus the special `dof` design attribute.
 
 ## Outputs
 
-- `outputs/urdf_export.py` — URDF + SRDF generation from a `Design`.
+- `outputs/urdf_export.py` — URDF + SRDF generation from a `Design`. Each link carries
+  `<visual>`, `<collision>` (the same tube cylinder) and `<inertial>` (tube + motor as a
+  point mass at the joint). Frames follow ROS / ROS-Industrial (REP-103, ISO 9787), as in
+  the UR and Franka descriptions: `base_link` +Z up (the mount's outward normal) with the
+  arm rising out of it along +Z; each link grows along its own +X; `flange` at the end of
+  the last tube with +X out of it; `tool0` at the same point with +Z out (UR's
+  flange→`tool0` rotation). `tool0` is the chain tip registered with micard-metrics. The
+  SRDF disables collisions between adjacent links.
 - `outputs/bom.py` — bill of materials export.
 - `outputs/visualization.py` — 3D viewer render, per-method Pareto plot, and the
   cross-method hypervolume comparison plot [14]. The Pareto plot distinguishes three
@@ -217,7 +334,9 @@ Key parameters (see `run()` in `main.py`) [1]:
 |---|---|
 | `--catalog-path` | Path to the component catalog JSON. |
 | `--max-joints` | Max DoF an arm can have (gene vector length). |
-| `--n-ports` | Platform mounting ports the base can attach to. |
+| `--n-ports` | Mount points for the base when the problem config defines no `mount_ports` (default 1, the world origin); ignored otherwise. |
+| `--materials` | Comma-separated link materials the optimizer may choose for each link (default: all in `utils/materials.py`). |
+| `--payload-kg` | Payload mass at the tip; overrides the problem config's `payload_kg`. |
 | `--random-evals` | NFE for random search (defaults to `ga_pop * ga_gen` for a fair comparison). |
 | `--ga-pop`, `--ga-gen` | GA population size / generations (also reused as PPO `epochs`/`mini_batch_size`). |
 | `--seed` | RNG seed for reproducibility. |

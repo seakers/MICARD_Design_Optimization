@@ -184,7 +184,8 @@ def test_instance_objectives_from_config(monkeypatch):
 
 def test_default_constraint_keys_split_structural():
     problem = RobotArmProblem(FakeDesignSpace())
-    assert problem.constraint_keys == ("mass", "yield", "deflection", "reach", "dof")
+    assert problem.constraint_keys == ("mass", "yield", "deflection", "dof",
+                                       "targets", "payload")
 
 
 def test_feasible_design_has_no_violation(monkeypatch):
@@ -227,14 +228,6 @@ def test_dof_is_flat_flag(monkeypatch):
     assert is_constrained is True
 
 
-def test_reach_shortfall_is_graded(monkeypatch):
-    metrics = dict(FEASIBLE_METRICS, abs_reach_m=1.0)  # 1 m short of 2 m
-    problem = make_problem(monkeypatch, metrics)
-    _, _, cons, _ = problem.evaluate([0.5])
-    ri = problem.constraint_keys.index("reach")
-    assert cons[ri] == pytest.approx(1.0 / 2.0)  # 0.5
-
-
 def test_dropping_a_constraint(monkeypatch):
     # A caller can remove deflection entirely; it should no longer appear.
     cfg = ProblemConfig().as_dict()
@@ -244,3 +237,482 @@ def test_dropping_a_constraint(monkeypatch):
     _, is_constrained, cons, _ = problem.evaluate([0.5])
     assert "deflection" not in problem.constraint_keys
     assert is_constrained is False
+
+# --- micard-metrics integration (no service needed) --------------------------
+
+from utils.design import Design, Segment
+from outputs.urdf_export import (design_to_urdf, design_to_srdf,
+                                 segment_inertial, TIP_LINK)
+from evaluation.structural import link_mass
+from evaluation.conditioning import summarize_rows
+
+
+def _arm():
+    motor = {"nominal_torque_nm": 10.0, "weight_g": 300.0}
+    return Design(segments=[Segment(motor, o, L, 0.04, 0.003)
+                            for o, L in (("yaw", 0.3), ("pitch", 0.5), ("roll", 0.2))])
+
+
+def test_urdf_links_carry_inertial_and_collision():
+    design = _arm()
+    robot = design_to_urdf(design)
+    for i, seg in enumerate(design.segments):
+        link = robot.find(f"link[@name='link_{i}']")
+        assert link.find("collision/geometry/cylinder") is not None
+        mass = float(link.find("inertial/mass").get("value"))
+        assert mass == pytest.approx(link_mass(seg) + 0.3)
+        com_x = float(link.find("inertial/origin").get("xyz").split()[0])
+        assert 0.0 < com_x < seg.link_length_m / 2.0  # motor pulls COM toward joint
+
+
+def test_segment_inertial_positive_without_motor_mass():
+    seg = Segment({"nominal_torque_nm": 1.0}, "pitch", 0.4, 0.04, 0.003)
+    mass, com_x, inertias = segment_inertial(seg)
+    assert mass == pytest.approx(link_mass(seg))
+    assert com_x == pytest.approx(0.2)
+    assert all(i > 0 for i in inertias)
+
+
+def test_urdf_flange_and_tool0_follow_ros_industrial():
+    """flange: +X out of the last tube; tool0: same point, +Z out (approach axis)."""
+    from evaluation.scenario import rpy_matrix
+    design = _arm()
+    robot = design_to_urdf(design)
+    flange = robot.find("joint[@name='link_2-flange']")
+    tool0 = robot.find("joint[@name='flange-tool0']")
+    assert flange.get("type") == tool0.get("type") == "fixed"
+    assert flange.find("parent").get("link") == "link_2"
+    assert tool0.find("child").get("link") == TIP_LINK == "tool0"
+    assert flange.find("origin").get("xyz").split()[0] == "0.2"   # end of the last tube
+    R_flange = rpy_matrix([float(v) for v in flange.find("origin").get("rpy").split()])
+    R_tool0 = R_flange @ rpy_matrix([float(v) for v in tool0.find("origin").get("rpy").split()])
+    assert R_flange[:, 0] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)   # flange +X out
+    assert R_tool0[:, 2] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)    # tool0 +Z out
+
+
+def test_srdf_disables_adjacent_pairs():
+    pairs = [(e.get("link1"), e.get("link2"))
+             for e in design_to_srdf(_arm()).findall("disable_collisions")]
+    assert pairs == [("link_0", "link_1"), ("link_1", "link_2")]
+
+
+_ROW = {"w": 0.2, "k_inv": 0.1, "k_min": 0.3, "in_collision": False}
+
+
+def test_summarize_rows_without_inertia_emits_no_statics():
+    rows = [dict(_ROW, payload_capacity=None, w_dyn=None) for _ in range(3)]
+    out = summarize_rows(rows, objective_key="w_dyn")
+    assert "payload_capacity_mean" not in out
+    assert "w_dyn_mean" not in out
+    assert out["manipulability"] == pytest.approx(0.2)  # falls back to w
+
+
+def test_summarize_rows_aggregates_statics():
+    rows = [
+        dict(_ROW, payload_capacity=1.0, holds_payload=True, limiting_joint="joint_1",
+             worst_utilization=0.5, w_dyn=4.0, acceleration_radius=2.0),
+        dict(_ROW, payload_capacity=3.0, holds_payload=False, limiting_joint="joint_1",
+             worst_utilization=1.5, w_dyn=6.0, acceleration_radius=4.0, in_collision=True),
+        dict(_ROW, payload_capacity=float("inf"), limiting_joint="joint_0"),
+    ]
+    out = summarize_rows(rows, objective_key="acceleration_radius", capacity_cap_kg=8.0)
+    assert out["payload_capacity_mean"] == pytest.approx(4.0)  # inf counts as the cap
+    assert out["payload_capacity_max"] == pytest.approx(8.0)
+    assert out["payload_capacity_min"] == pytest.approx(1.0)
+    assert out["holds_payload_fraction"] == pytest.approx(0.5)
+    assert out["worst_utilization_max"] == pytest.approx(1.5)
+    assert out["w_dyn_mean"] == pytest.approx(5.0)
+    assert out["limiting_joint_most_common"] == "joint_1"
+    assert out["cond_collision_fraction"] == pytest.approx(1.0 / 3.0)
+    assert out["manipulability"] == pytest.approx(3.0)
+
+
+# --- Scenario (mounts, targets, gravity) --------------------------------------
+
+from evaluation import scenario as scn
+
+DOWN = [0.0, 0.0, 0.0]   # tool approaches along its -Z: straight down
+SCENE = {
+    "mount_ports": [{"name": "p0", "position": [0.0, 0.0, 0.0]},
+                    {"name": "p1", "position": [0.5, 0.0, 0.0]},
+                    # mounted on a +X-facing wall: base +Z along world +X
+                    {"name": "wall", "position": [1.0, 0.0, 0.2], "rpy": [0.0, np.pi / 2, 0.0]}],
+    "targets": [{"name": "p0", "position": [0.0, 0.0, 0.0], "rpy": DOWN},
+                {"name": "p1", "position": [0.5, 0.0, 0.0], "rpy": DOWN},
+                {"name": "pick", "position": [1.0, 0.3, 0.3], "rpy": DOWN,
+                 "payload_kg": 0.5}],
+    "obstacles": [{"name": "deck", "position": [0.0, 0.0, -0.05], "box": [2.0, 1.0, 0.1]}],
+    "gravity": [0.0, 0.0, -9.81],
+    "payload_kg": 0.25,
+    "task_dir": [0.0, 0.0, -1.0],
+}
+
+
+class _Mounted:
+    def __init__(self, base_port):
+        self.base_port = base_port
+
+
+def test_targets_expressed_in_mount_frame_and_mount_port_skipped():
+    out = scn.targets_in_base(_Mounted(1), SCENE)
+    assert [name for name, _, _ in out] == ["p0", "pick"]    # p1 is the mount
+    T = np.array(out[1][1]["matrix"])
+    assert T[:3, 3] == pytest.approx([0.5, 0.3, 0.3])       # pick, relative to p1
+    # micard-env target approaches along its -Z (down); tool0 approaches along
+    # its own +Z, so the tool0 pose has +Z pointing down.
+    assert T[:3, 2] == pytest.approx([0.0, 0.0, -1.0])
+    assert [m for _, _, m in out] == [0.25, 0.5]            # own payload, else default
+
+
+def test_rotated_mount_rotates_targets_and_gravity():
+    d = _Mounted(2)                                          # wall mount
+    # Base +Z is world +X, so world -Z gravity lies along the base's +X.
+    assert scn.gravity_in_base(d, SCENE) == pytest.approx([9.81, 0.0, 0.0])
+    assert scn.task_dir_in_base(d, SCENE) == pytest.approx([1.0, 0.0, 0.0])
+    pick = {n: pose for n, pose, _ in scn.targets_in_base(d, SCENE)}["pick"]
+    # pick is 0.1 m above the mount (world +Z = base -X) and 0.3 m along +Y
+    assert np.array(pick["matrix"])[:3, 3] == pytest.approx([-0.1, 0.3, 0.0])
+
+
+def test_payload_spec_from_scenario():
+    d = _Mounted(0)
+    # Default: the heaviest payload anywhere in the scenario (pick's 0.5 kg).
+    assert scn.payload_spec(d, scenario=SCENE) == {"mass": 0.5, "gravity": [0.0, 0.0, -9.81]}
+    assert scn.payload_spec(d, mass_kg=0.25, scenario=SCENE)["mass"] == 0.25
+    empty = dict(SCENE, payload_kg=None, gravity=None,
+                 targets=[dict(t, payload_kg=None) for t in SCENE["targets"]])
+    assert scn.payload_spec(d, scenario=empty) is None
+
+
+def test_obstacles_in_mount_frame_and_mount_contact_ignored():
+    scene = dict(SCENE, mount_ports=[dict(SCENE["mount_ports"][1], touches=["deck"])])
+    d = _Mounted(0)
+    d.dof = 3
+    env = scn.environment_in_base(d, scene)
+    assert env[0]["box"] == [2.0, 1.0, 0.1]
+    assert env[0]["pose"]["xyz"] == pytest.approx([-0.5, 0.0, -0.05])
+    assert env[0]["pose"]["quat"] == pytest.approx([0.0, 0.0, 0.0, 1.0])
+    assert scn.disabled_collisions(d, scene) == [["link_0", "deck"]]
+
+
+def test_matrix_quat_round_trip():
+    for rpy in ([0.3, -1.2, 2.5], [np.pi, 0.0, 0.0], [0.0, np.pi / 2, 0.0]):
+        R = scn.rpy_matrix(rpy)
+        x, y, z, w = scn.matrix_quat(R)
+        Rq = np.array([[1 - 2*(y*y + z*z), 2*(x*y - z*w), 2*(x*z + y*w)],
+                       [2*(x*y + z*w), 1 - 2*(x*x + z*z), 2*(y*z - x*w)],
+                       [2*(x*z - y*w), 2*(y*z + x*w), 1 - 2*(x*x + y*y)]])
+        assert Rq == pytest.approx(R, abs=1e-9)
+
+
+def test_no_mount_ports_means_world_origin():
+    scene = dict(SCENE, mount_ports=[])
+    names = [n for n, _, _ in scn.targets_in_base(_Mounted(3), scene)]
+    assert names == ["p0", "p1", "pick"]
+
+
+def test_problem_config_scenario_round_trip():
+    cfg = ProblemConfig.from_json({k: SCENE[k] for k in
+                                   ("mount_ports", "targets", "gravity", "task_dir")})
+    again = ProblemConfig.from_json(json.dumps(cfg.as_dict()))
+    assert [t["name"] for t in again.targets] == ["p0", "p1", "pick"]
+    assert again.gravity == [0.0, 0.0, -9.81]
+
+
+@pytest.mark.parametrize("bad, match", [
+    ({"targets": [{"position": [0, 0, 0]}]}, "name"),
+    ({"targets": [{"name": "a", "position": [0, 0]}]}, "position"),
+    ({"mount_ports": [{"name": "a", "position": [0, 0, 0]},
+                      {"name": "a", "position": [1, 0, 0]}]}, "Duplicate"),
+    ({"gravity": [0, -9.81]}, "gravity"),
+    ({"obstacles": [{"name": "o", "position": [0, 0, 0]}]}, "exactly one"),
+    ({"mount_ports": [{"name": "m", "position": [0, 0, 0], "touches": ["nope"]}]}, "unknown"),
+    ({"targets": [{"name": "t", "position": [0, 0, 0], "payload_kg": -1}]}, "payload_kg"),
+])
+def test_bad_scenario_rejected(bad, match):
+    with pytest.raises(RuntimeError, match=match):
+        RobotArmProblem(FakeDesignSpace(), config=bad)
+
+
+def test_problem_config_payload_kg_round_trip():
+    assert ProblemConfig().payload_kg is None
+    cfg = ProblemConfig.from_json({"payload_kg": 15})
+    assert cfg.payload_kg == pytest.approx(15.0)
+    assert ProblemConfig.from_json(cfg.as_dict()).payload_kg == pytest.approx(15.0)
+
+
+def test_problem_config_rejects_negative_payload():
+    with pytest.raises(RuntimeError, match="payload_kg"):
+        RobotArmProblem(FakeDesignSpace(), config={"payload_kg": -1.0})
+
+
+# --- Pick-and-place constraints ----------------------------------------------
+
+from evaluation.targets import summarize_targets
+
+TARGET_METRICS = {"target_reach_fraction": 1.0, "target_payload_capacity_min": 0.4,
+                  "target_worst_utilization": 0.8}
+
+
+def _cons(problem, genes=(0.5,)):
+    _, is_constrained, cons, _ = problem.evaluate(list(genes))
+    return dict(zip(problem.constraint_keys, cons)), is_constrained
+
+
+def test_targets_constraint_graded_by_fraction_missed(monkeypatch):
+    metrics = dict(FEASIBLE_METRICS, **dict(TARGET_METRICS, target_reach_fraction=0.75))
+    cons, infeasible = _cons(make_problem(monkeypatch, metrics))
+    assert cons["targets"] == pytest.approx(0.25)
+    assert infeasible is True
+
+
+def test_payload_constraint_graded_by_torque_utilization(monkeypatch):
+    metrics = dict(FEASIBLE_METRICS, **dict(TARGET_METRICS, target_worst_utilization=0.9))
+    cons, infeasible = _cons(make_problem(monkeypatch, metrics))
+    assert cons["payload"] == 0.0 and infeasible is False
+
+    metrics["target_worst_utilization"] = 1.4   # 40% over rated torque
+    cons, infeasible = _cons(make_problem(monkeypatch, metrics))
+    assert cons["payload"] == pytest.approx(0.4 / 50) and infeasible is True
+
+    metrics["target_worst_utilization"] = 60.0  # clipped
+    cons, _ = _cons(make_problem(monkeypatch, metrics))
+    assert cons["payload"] == pytest.approx(1.0)
+
+
+def test_config_ref_limit_resolves_payload_kg(monkeypatch):
+    cfg = ProblemConfig().as_dict()
+    cfg["payload_kg"] = 0.5
+    cfg["constraints"].append({"name": "cap", "type": "lower_bound",
+                               "metric": "target_payload_capacity_min",
+                               "limit": "payload_kg", "scale": "payload_kg"})
+    metrics = dict(FEASIBLE_METRICS, **TARGET_METRICS)   # 0.4 kg
+    cons, _ = _cons(make_problem(monkeypatch, metrics, config=cfg))
+    assert cons["cap"] == pytest.approx(0.1 / 0.5)
+    cfg["payload_kg"] = None                             # no payload -> off
+    cons, _ = _cons(make_problem(monkeypatch, metrics, config=cfg))
+    assert cons["cap"] == 0.0
+
+
+def test_service_constraints_skipped_when_service_down(monkeypatch, capsys):
+    # FEASIBLE_METRICS has no target_* keys: what a run without the service sees.
+    cons, infeasible = _cons(make_problem(monkeypatch, FEASIBLE_METRICS,
+                                          config={"payload_kg": 0.25}))
+    assert cons["targets"] == 0.0 and cons["payload"] == 0.0 and infeasible is False
+    assert "not being enforced" in capsys.readouterr().out
+
+
+def test_unknown_limit_reference_rejected():
+    cfg = ProblemConfig().as_dict()
+    cfg["constraints"][0]["limit"] = "payload_lbs"
+    with pytest.raises(RuntimeError, match="payload_lbs"):
+        RobotArmProblem(FakeDesignSpace(), config=cfg)
+
+
+def test_summarize_targets_unreachable_counts_as_zero_capacity():
+    rows = [{"reachable": True, "payload_capacity": 0.6, "worst_utilization": 0.7},
+            {"reachable": True, "payload_capacity": float("inf"), "worst_utilization": 1.3},
+            {"reachable": False, "payload_capacity": None}]
+    out = summarize_targets(rows, ["a", "b", "pick"], capacity_cap_kg=1000.0)
+    assert out["target_reach_fraction"] == pytest.approx(2 / 3)
+    assert out["target_payload_capacity_min"] == 0.0
+    assert out["target_payload_capacity"] == {"a": 0.6, "b": 1000.0, "pick": 0.0}
+    assert out["target_reachable"] == {"a": True, "b": True, "pick": False}
+    assert out["target_worst_utilization"] == pytest.approx(1.3)  # reachable only
+
+
+class _PayloadRecordingClient:
+    """Fake service: records the payload each optimize_at_poses call carried."""
+    def __init__(self):
+        self.calls = []
+
+    def register_chain(self, *args, **kwargs):
+        return {"chain_id": "c0", "has_inertia": True}
+
+    def optimize_at_poses(self, chain_id, objective, poses, payload=None, **kwargs):
+        self.calls.append((len(poses), payload["mass"] if payload else None))
+        util = 0.5 if payload and payload["mass"] < 0.4 else 1.5
+        return {"results": [{"reachable": True, "payload_capacity": 1.0,
+                             "worst_utilization": util} for _ in poses]}
+
+
+def test_targets_batched_by_payload(monkeypatch):
+    import evaluation.targets as tg
+    fake = _PayloadRecordingClient()
+    monkeypatch.setattr(tg, "_client", lambda: fake)
+    monkeypatch.setattr(tg, "register_design", lambda client, d, session=None:
+                        client.register_chain())
+    monkeypatch.setattr(tg, "targets_in_base", lambda d: scn.targets_in_base(d, SCENE))
+    monkeypatch.setattr(tg, "payload_spec",
+                        lambda d, mass_kg=None: scn.payload_spec(d, mass_kg, SCENE))
+    d = _Mounted(1)
+    d.dof = 3
+    out = tg.target_metrics(d)
+    assert sorted(fake.calls) == [(1, 0.25), (1, 0.5)]   # p0 at 0.25 kg, pick at 0.5 kg
+    assert out["target_worst_utilization"] == pytest.approx(1.5)  # pick's heavier load
+
+
+def test_first_link_grows_out_of_mount_surface():
+    from evaluation.scenario import rpy_matrix
+    joint = design_to_urdf(_arm()).find("joint[@name='joint_0']")
+    rpy = [float(v) for v in joint.find("origin").get("rpy").split()]
+    assert rpy_matrix(rpy)[:, 0] == pytest.approx([0.0, 0.0, 1.0], abs=1e-6)  # link_0 +X = base +Z
+
+
+# --- Design space: per-link material gene, tube table ---------------------------
+
+from utils.design_space import DesignSpace
+from utils.materials import MATERIALS, TUBE_PRESETS
+from outputs.bom import build_bom
+
+_MOTORS = [{"nominal_torque_nm": 1.0, "weight_g": 100.0, "cost_usd": 1.0}]
+
+
+def _slot_genes(ds, slots, base_port=0):
+    """Gene vector with the given (motor, orient, length, tube, material) slots."""
+    genes = [base_port, len(slots)]
+    for i in range(ds.max_joints):
+        genes += list(slots[i]) if i < len(slots) else [0, 0, 0.1, 0, 0]
+    return np.array(genes, dtype=float)
+
+
+def test_material_is_a_per_link_gene():
+    ds = DesignSpace(_MOTORS, max_joints=4, min_joints=2, n_ports=1)
+    names = [g["name"] for g in ds.build_gene_space()]
+    assert names[2:7] == ["motor_0", "orient_0", "link_0", "tube_0", "material_0"]
+    assert len(names) == 2 + 4 * DesignSpace.SLOT_GENES
+    cf = ds.materials.index("carbon_fiber")
+    al = ds.materials.index("aluminum")
+    d = ds.decode(_slot_genes(ds, [(0, 0, 0.3, 0, cf), (0, 1, 0.2, 9, al)]))
+    assert [s.material for s in d.segments] == ["carbon_fiber", "aluminum"]
+    assert (d.segments[0].tube_outer_d_m, d.segments[0].tube_wall_m) == TUBE_PRESETS[0]
+    assert (d.segments[1].tube_outer_d_m, d.segments[1].tube_wall_m) == TUBE_PRESETS[9]
+    # carbon fibre is lighter than aluminium for the same tube
+    al_seg = Segment(**{**d.segments[0].__dict__, "material": "aluminum"})
+    assert link_mass(d.segments[0]) < link_mass(al_seg)
+
+
+def test_material_choices_can_be_restricted():
+    ds = DesignSpace(_MOTORS, max_joints=4, n_ports=1, materials=["Carbon_Fiber"])
+    assert ds.materials == ("carbon_fiber",)
+    space = {g["name"]: g for g in ds.build_gene_space()}
+    assert space["material_3"]["range"] == [0]
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        d = ds.decode(ds.random_genes(rng))
+        assert {s.material for s in d.segments} == {"carbon_fiber"}
+    assert DesignSpace(_MOTORS, n_ports=1).materials == tuple(MATERIALS)
+    with pytest.raises(KeyError):
+        DesignSpace(_MOTORS, n_ports=1, materials=["unobtainium"])
+
+
+def test_tube_table_has_thin_sizes_and_sane_walls():
+    assert min(d for d, _ in TUBE_PRESETS) <= 0.020
+    assert min(w for _, w in TUBE_PRESETS) <= 0.001
+    assert all(0 < w < d / 2 for d, w in TUBE_PRESETS)
+    assert TUBE_PRESETS == sorted(TUBE_PRESETS)
+
+
+def test_bom_names_fractional_wall():
+    seg = Segment(motor=_MOTORS[0], orientation="yaw", link_length_m=0.2,
+                  tube_outer_d_m=0.025, tube_wall_m=0.0015, material="carbon_fiber")
+    items, _ = build_bom(Design(segments=[seg]))
+    link = [it for it in items if it["type"] == "structural_link"][0]
+    assert link["part"] == "tube_25x1.5mm" and link["brand"] == "carbon_fiber"
+
+
+# --- Structural load case: outstretched arm, scenario payload + gravity ------------
+
+from evaluation.structural import structural, tube_area_moment
+from utils.materials import get_material
+
+
+def _seg(L, motor_g=0.0, d=0.04, wall=0.002, material="aluminum"):
+    return Segment(motor={"weight_g": motor_g}, orientation="pitch", link_length_m=L,
+                   tube_outer_d_m=d, tube_wall_m=wall, material=material)
+
+
+def test_structural_single_link_matches_closed_form():
+    seg = _seg(0.5)
+    out = structural(Design(segments=[seg]), payload_kg=0.25, gravity_mps2=9.80665)
+    E = get_material("aluminum").elastic_modulus_pa
+    I = tube_area_moment(0.04, 0.002)
+    F, w, L = 0.25 * 9.80665, link_mass(seg) * 9.80665 / 0.5, 0.5
+    delta = F * L**3 / (3 * E * I) + w * L**4 / (8 * E * I)
+    assert out["max_deflection_ratio"] == pytest.approx(delta / L)
+    stress = (F * L + w * L**2 / 2) * 0.02 / I
+    allow = get_material("aluminum").yield_strength_pa / 2.0
+    assert out["min_yield_margin"] == pytest.approx((allow - stress) / allow)
+
+
+def test_structural_root_moment_counts_distal_motors_at_their_distance():
+    # Link 0 (0.4 m) carries motor 1 at 0.4 m, link 1's tube centred at
+    # 0.4 + 0.15 m, and the payload at 0.7 m. Motor 0 is at its own clamp.
+    segs = [_seg(0.4, motor_g=500), _seg(0.3, motor_g=300)]
+    g = 9.80665
+    m0, m1 = link_mass(segs[0]), link_mass(segs[1])
+    root = g * (m0 * 0.2 + 0.3 * 0.4 + m1 * 0.55 + 0.25 * 0.7)
+    I = tube_area_moment(0.04, 0.002)
+    allow = get_material("aluminum").yield_strength_pa / 2.0
+    out = structural(Design(segments=segs), payload_kg=0.25, gravity_mps2=g)
+    # link 0's root is the most stressed (same tube, largest moment)
+    assert out["min_yield_margin"] == pytest.approx((allow - root * 0.02 / I) / allow)
+    # motors do load the arm: heavier distal motor -> less margin
+    heavier = [_seg(0.4, motor_g=500), _seg(0.3, motor_g=900)]
+    assert structural(Design(segments=heavier), payload_kg=0.25,
+                      gravity_mps2=g)["min_yield_margin"] < out["min_yield_margin"]
+
+
+def test_structural_uses_scenario_payload_and_gravity(monkeypatch):
+    d = Design(segments=[_seg(0.5, motor_g=200), _seg(0.5, motor_g=200)])
+    monkeypatch.setitem(scn.SCENARIO, "payload_kg", None)
+    monkeypatch.setitem(scn.SCENARIO, "targets", [{"name": "a", "position": [0, 0, 0],
+                                                    "payload_kg": 0.25}])
+    monkeypatch.setitem(scn.SCENARIO, "gravity", [0.0, 0.0, -1.62])
+    out = structural(d)
+    assert out["struct_payload_kg"] == 0.25
+    assert out["struct_gravity_mps2"] == pytest.approx(1.62)
+    assert out["min_yield_margin"] == pytest.approx(
+        structural(d, payload_kg=0.25, gravity_mps2=1.62)["min_yield_margin"])
+    # no gravity vector -> standard gravity; no payloads -> 0 kg
+    monkeypatch.setitem(scn.SCENARIO, "gravity", None)
+    monkeypatch.setitem(scn.SCENARIO, "targets", [])
+    out = structural(d)
+    assert out["struct_payload_kg"] == 0.0
+    assert out["struct_gravity_mps2"] == pytest.approx(9.80665)
+    # zero g: no static load at all
+    monkeypatch.setitem(scn.SCENARIO, "gravity", [0.0, 0.0, 0.0])
+    out = structural(d)
+    assert out["max_deflection_ratio"] == 0.0 and out["struct_feasible"]
+
+
+# --- GA: constrained domination sees each member's own violation ---------------------
+
+from optimization.genetic_algorithm import _fast_nondominated_sort, run_genetic_algorithm
+
+
+def test_nondominated_sort_orders_infeasible_by_violation():
+    objs = np.array([[1.0], [1.0], [1.0], [5.0]])
+    viol = np.array([0.5, 0.1, 0.9, 0.0])         # #3 feasible, then 1, 0, 2
+    fronts = _fast_nondominated_sort(objs, np.array([True]), viol)
+    assert fronts == [[3], [1], [0], [2]]
+
+
+class _ToyProblem:
+    """One continuous gene x in [0, 10]; feasible only when x >= 9; minimise x."""
+    design_space = [{"name": "x", "type": "continuous", "range": [0.0, 10.0]}]
+    objective_min_max = ["min"]
+    num_objectives = 1
+
+    def evaluate(self, genes):
+        x = float(genes[0])
+        v = max(0.0, 9.0 - x) / 9.0
+        return [x], v > 0, np.array([v]), {"x": x}
+
+
+def test_ga_drives_violation_down_and_keeps_feasible():
+    res = run_genetic_algorithm(_ToyProblem(), pop_size=12, n_gen=15,
+                                rng=np.random.default_rng(0))
+    feasible = ~np.asarray(res["all_constraints"], dtype=bool)
+    last_gen = feasible[-12:]
+    assert feasible.any() and last_gen.mean() > 0.5
