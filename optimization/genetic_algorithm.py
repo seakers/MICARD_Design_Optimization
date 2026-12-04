@@ -38,8 +38,12 @@ def _constrained_dominates(a, b, viol_a, viol_b, min_mask, tol=1e-9):
     worse = np.where(min_mask, a > b, a < b)
     return np.any(better) and not np.any(worse)
 
-def _fast_nondominated_sort(objs, min_mask, constraint_vals):
-    """Return a list of fronts (each a list of indices)."""
+def _fast_nondominated_sort(objs, min_mask, violations):
+    """Return a list of fronts (each a list of indices).
+
+    violations[i] is objs[i]'s total constraint violation (0 = feasible); it
+    must line up with objs, index for index.
+    """
     n = len(objs)
     S = [[] for _ in range(n)]
     ndom = np.zeros(n, dtype=int)
@@ -48,9 +52,9 @@ def _fast_nondominated_sort(objs, min_mask, constraint_vals):
         for q in range(n):
             if p == q:
                 continue
-            if _constrained_dominates(objs[p], objs[q], constraint_vals[p], constraint_vals[q], min_mask):
+            if _constrained_dominates(objs[p], objs[q], violations[p], violations[q], min_mask):
                 S[p].append(q)
-            elif _constrained_dominates(objs[q], objs[p], constraint_vals[q], constraint_vals[p], min_mask):
+            elif _constrained_dominates(objs[q], objs[p], violations[q], violations[p], min_mask):
                 ndom[p] += 1
         if ndom[p] == 0:
             fronts[0].append(p)
@@ -122,15 +126,17 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
         obj = np.array(objectives, dtype=float)
         if is_constrained:
             obj = np.array(objectives) + np.sum(constraint_vals)
-        return obj, is_constrained, constraint_vals, metrics
+        # Total violation drives Deb's constrained domination; 0 when feasible.
+        viol = float(np.sum(constraint_vals)) if is_constrained else 0.0
+        return obj, is_constrained, constraint_vals, metrics, viol
 
     population = _init_population(gene_space, pop_size, rng)
     all_des, all_obj, all_constraints, all_constraint_vals, all_metrics, all_design_ids = [], [], [], [], [], []
 
-    pop_obj = []
+    pop_obj, pop_viol = [], []
     for genes in population:
-        obj, con, cvals, metrics = evaluate(genes)
-        pop_obj.append(obj)
+        obj, con, cvals, metrics, viol = evaluate(genes)
+        pop_obj.append(obj); pop_viol.append(viol)
         all_des.append(genes); all_obj.append(obj)
         all_constraints.append(con); all_constraint_vals.append(cvals)
         all_metrics.append(metrics)
@@ -140,10 +146,11 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
         else:
             all_design_ids.append(None)
     pop_obj = np.array(pop_obj)
+    pop_viol = np.array(pop_viol)
 
     for gen in range(n_gen):
         # --- Offspring via tournament on (rank, crowding) ---
-        fronts = _fast_nondominated_sort(pop_obj, min_mask, all_constraints)
+        fronts = _fast_nondominated_sort(pop_obj, min_mask, pop_viol)
         rank = np.zeros(len(population), dtype=int)
         for r, front in enumerate(fronts):
             for idx in front:
@@ -159,10 +166,10 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
             child = _mutate(_crossover(p1, p2, rng), gene_space, rng)
             offspring.append(child)
 
-        off_obj = []
+        off_obj, off_viol = [], []
         for genes in offspring:
-            obj, con, cvals, metrics = evaluate(genes)
-            off_obj.append(obj)
+            obj, con, cvals, metrics, viol = evaluate(genes)
+            off_obj.append(obj); off_viol.append(viol)
             all_des.append(genes); all_obj.append(obj)
             all_constraints.append(con); all_constraint_vals.append(cvals)
             all_metrics.append(metrics)
@@ -172,17 +179,20 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
             else:
                 all_design_ids.append(None)
         off_obj = np.array(off_obj)
+        off_viol = np.array(off_viol)
 
         # --- Environmental selection (mu + lambda) ---
         combined = population + offspring
         combined_obj = np.vstack([pop_obj, off_obj])
-        fronts = _fast_nondominated_sort(combined_obj, min_mask, all_constraints)
+        combined_viol = np.concatenate([pop_viol, off_viol])
+        fronts = _fast_nondominated_sort(combined_obj, min_mask, combined_viol)
 
-        new_pop, new_obj = [], []
+        new_pop, new_obj, new_viol = [], [], []
         for front in fronts:
             if len(new_pop) + len(front) <= pop_size:
                 for idx in front:
                     new_pop.append(combined[idx]); new_obj.append(combined_obj[idx])
+                    new_viol.append(combined_viol[idx])
             else:
                 # Fill remaining slots by crowding distance.
                 front_obj = combined_obj[front]
@@ -191,8 +201,9 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
                 for k in order[: pop_size - len(new_pop)]:
                     new_pop.append(combined[front[k]])
                     new_obj.append(combined_obj[front[k]])
+                    new_viol.append(combined_viol[front[k]])
                 break
-        population, pop_obj = new_pop, np.array(new_obj)
+        population, pop_obj, pop_viol = new_pop, np.array(new_obj), np.array(new_viol)
 
         if gen % max(1, n_gen // 10) == 0:
             print(f"GA generation {gen}/{n_gen}")

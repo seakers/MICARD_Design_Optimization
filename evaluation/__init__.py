@@ -22,3 +22,5 @@ from evaluation import power          # noqa: F401
 
 # Real conditioning metrics LAST so 'w' overwrites the placeholder when available.
 from evaluation import conditioning   # noqa: F401
+# Per-design pick-and-place reach + payload (feeds the 'targets'/'payload' constraints).
+from evaluation import targets        # noqa: F401

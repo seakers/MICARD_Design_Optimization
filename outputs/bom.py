@@ -29,8 +29,8 @@ def build_bom(design):
         items.append({
             "ref": f"link_{i}",
             "type": "structural_link",
-            "part": (f"tube_{int(seg.tube_outer_d_m*1000)}x"
-                     f"{int(seg.tube_wall_m*1000)}mm"),
+            "part": (f"tube_{seg.tube_outer_d_m*1000:g}x"
+                     f"{seg.tube_wall_m*1000:g}mm"),
             "brand": seg.material,
             "orientation": "-",
             "qty": 1,

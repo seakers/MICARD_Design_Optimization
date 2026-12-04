@@ -19,9 +19,11 @@ import numpy as np
 
 from utils.catalog import load_catalog
 from utils.design_space import DesignSpace
+from utils.materials import MATERIALS
 from utils.session import Session
 from evaluation.problem import RobotArmProblem, ProblemConfig
 from evaluation.reachability_screen import screen_reachability
+from evaluation import scenario
 from optimization.random_search import run_random_search
 from optimization.genetic_algorithm import run_genetic_algorithm
 from optimization.ppo_optimizer import run_ppo_optimization
@@ -73,8 +75,6 @@ def export_top_designs(method, results, design_space, session, problem,
         name=method.key,
     )
 
-    append_design_points_csv(session, method, results, session.dirs["outputs"])
-
     manifest = []
     for rank, idx in enumerate(pareto_idx[:max_designs]):
         design = design_space.decode(np.asarray(all_des[idx], dtype=float))
@@ -122,16 +122,18 @@ def append_design_points_csv(session, method, results, out_dir):
             })
 
 
-def run(catalog_path=None, max_joints=8, n_ports=7,
+def run(catalog_path=None, max_joints=8, n_ports=None, materials=None,
         random_evals=None, ga_pop=10, ga_gen=8, seed=None,
         random_search=True, genetic_algorithm=True, ppo=True,
-        output_root="designs", problem_config=None):
+        output_root="designs", problem_config=None, payload_kg=None):
     """Run one MICARD design-exploration session end to end.
 
     random_search/genetic_algorithm/ppo each enable or disable that method
     (default: all three run). Returns a JSON-serializable dict: session_id,
     session_root, per-method summaries (each with its exported designs), and
-    hypervolume_plot.
+    hypervolume_plot. payload_kg (the requirement's payloadKg) overrides the
+    problem config's payload_kg. The problem config's mount_ports set the
+    base_port gene's range; n_ports only applies when it defines none.
     """
     rng = np.random.default_rng(seed)
     random_evals = ga_pop * ga_gen if random_evals is None else random_evals
@@ -144,13 +146,27 @@ def run(catalog_path=None, max_joints=8, n_ports=7,
     catalog = load_catalog(catalog_path)
 
     # 3. Build design space + problem.
-    design_space = DesignSpace(catalog, max_joints=max_joints, n_ports=n_ports)
     cfg = ProblemConfig.from_json(problem_config) if problem_config is not None else ProblemConfig()
+    if payload_kg is not None:
+        cfg.payload_kg = float(payload_kg)
+    if cfg.mount_ports:
+        if n_ports is not None and n_ports != len(cfg.mount_ports):
+            print(f"note: n_ports={n_ports} ignored; the problem config defines "
+                  f"{len(cfg.mount_ports)} mount_ports", file=sys.stderr)
+        n_ports = len(cfg.mount_ports)
+    elif n_ports is None:
+        n_ports = 1   # no mount ports: the base sits at the world origin
+    design_space = DesignSpace(catalog, max_joints=max_joints, n_ports=n_ports,
+                               materials=materials)
     problem = RobotArmProblem(design_space, config=cfg)
+    # The metrics-service stages read the scenario (targets, mounts, gravity,
+    # payload) from evaluation.scenario.
+    scenario.configure(cfg)
 
     session.log_intermediate("run_config", {
         "catalog_path": str(catalog_path), "max_joints": max_joints,
-        "n_ports": n_ports, "random_evals": random_evals,
+        "n_ports": n_ports, "materials": list(design_space.materials),
+        "random_evals": random_evals,
         "ga_pop": ga_pop, "ga_gen": ga_gen, "seed": seed,
         "random_search": random_search, "genetic_algorithm": genetic_algorithm, "ppo": ppo,
         "problem_config": cfg.as_dict(),
@@ -213,7 +229,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--catalog-path", default=None,
                         help="JSON parts catalog (default: the bundled Dynamixel catalog)")
     parser.add_argument("--max-joints", type=int, default=8)
-    parser.add_argument("--n-ports", type=int, default=7)
+    parser.add_argument("--n-ports", type=int, default=None,
+                        help="mount points for the base when the problem config defines no "
+                             "mount_ports (default 1, the world origin); ignored otherwise")
+    parser.add_argument("--materials", default=None,
+                        type=lambda v: [m.strip() for m in v.split(",") if m.strip()],
+                        help="comma-separated link materials the optimizer may choose per "
+                             f"link (default: all of {', '.join(MATERIALS)})")
     parser.add_argument("--random-evals", type=int, default=None,
                         help="default: ga_pop * ga_gen")
     parser.add_argument("--ga-pop", type=int, default=10)
@@ -233,6 +255,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--problem-config", default=None,
                         help="path to a JSON file defining objectives and "
                              "constraints (default: the built-in mission setup)")
+    parser.add_argument("--payload-kg", type=float, default=None,
+                        help="mass the arm must carry at its tip, in kg (the requirement's "
+                             "payloadKg); overrides the problem config's payload_kg")
     return parser
 
 
