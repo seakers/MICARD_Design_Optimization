@@ -256,16 +256,15 @@ roll-pitch-yaw in radians (URDF's convention, = micard-env's Z·Y·X `rotation_d
   the obstacles the base sits on, so the first link resting against that surface isn't
   a collision. The design's `base_port` gene picks one, so their count replaces
   `--n-ports`.
-- `targets` — `{name, position, rpy?, payload_kg?}` target poses in **micard-env's
-  work-target convention: the tool approaches along the target's −Z**, so
-  `rpy: [0, 0, 0]` approaches straight down. The URDF keeps the standard `tool0` (+Z
-  out of the tool), and each target is converted to the `tool0` pose that reaches it
-  (a 180° turn about the target's X). `payload_kg` is what
+- `targets` — `{name, position, rpy?, payload_kg?}`: each is **the `tool0` pose that
+  reaches the target** — +Z is the tool axis, pointing out of the tool and into the
+  work, so `rpy: [π, 0, 0]` approaches straight down. This is micard-env's convention
+  too: a work target's `rotation_deg` puts its +Z into the surface it sits on, and
+  `micard_metrics` uses it as the `tool0` pose unchanged. `payload_kg` is what
   the arm holds at that target. A target named like the chosen mount port is skipped
   (the arm can't reach the port it's bolted to).
-  *Known gap (to revisit):* micard-env payload pickup/drop-off points have no approach
-  orientation, so they arrive without `rpy` and are treated as identity (straight
-  down), which is not the same as "any orientation".
+  *Known gap (to revisit):* a target without `rpy` is approached straight down, which
+  is not the same as "any orientation".
 - `obstacles` — `{name, position, rpy?}` plus exactly one of `box: [L, W, H]` (full
   extents), `cylinder: [radius, length]` (along Z), `sphere: radius` or `mesh: <path
   the metrics service can open>` (with optional `up_axis: "y"` and `mesh_scale`,

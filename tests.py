@@ -331,7 +331,7 @@ def test_summarize_rows_aggregates_statics():
 
 from evaluation import scenario as scn
 
-DOWN = [0.0, 0.0, 0.0]   # tool approaches along its -Z: straight down
+DOWN = [np.pi, 0.0, 0.0]   # tool0 +Z (the tool axis) pointing straight down
 SCENE = {
     "mount_ports": [{"name": "p0", "position": [0.0, 0.0, 0.0]},
                     {"name": "p1", "position": [0.5, 0.0, 0.0]},
@@ -358,10 +358,27 @@ def test_targets_expressed_in_mount_frame_and_mount_port_skipped():
     assert [name for name, _, _ in out] == ["p0", "pick"]    # p1 is the mount
     T = np.array(out[1][1]["matrix"])
     assert T[:3, 3] == pytest.approx([0.5, 0.3, 0.3])       # pick, relative to p1
-    # micard-env target approaches along its -Z (down); tool0 approaches along
-    # its own +Z, so the tool0 pose has +Z pointing down.
+    # A target's rpy is the tool0 pose itself: +Z (the tool axis) points down.
     assert T[:3, 2] == pytest.approx([0.0, 0.0, -1.0])
     assert [m for _, _, m in out] == [0.25, 0.5]            # own payload, else default
+
+
+def test_ui_work_target_on_a_surface_points_the_tool_into_it():
+    # micard-ui's default for a work target placed on a box top: rotation_deg
+    # [-180, 0, 180], whose +Z points into the surface. Taken as the tool0 pose
+    # unchanged, the tool points down at the box -- not up out of it.
+    scene = dict(SCENE, mount_ports=[], targets=[
+        {"name": "on_top", "position": [0.5, 0.0, 0.5], "rpy": [-np.pi, 0.0, np.pi]}])
+    (_, pose, _), = scn.targets_in_base(_Mounted(0), scene)
+    assert np.array(pose["matrix"])[:3, 2] == pytest.approx([0.0, 0.0, -1.0])
+
+
+def test_target_without_rpy_is_approached_straight_down():
+    scene = dict(SCENE, mount_ports=[], targets=[{"name": "pick", "position": [0.5, 0.0, 0.2]}])
+    (_, pose, _), = scn.targets_in_base(_Mounted(0), scene)
+    T = np.array(pose["matrix"])
+    assert T[:3, :3] == pytest.approx(scn.rpy_matrix([np.pi, 0.0, 0.0]))
+    assert T[:3, 3] == pytest.approx([0.5, 0.0, 0.2])
 
 
 def test_rotated_mount_rotates_targets_and_gravity():

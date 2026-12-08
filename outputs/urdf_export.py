@@ -18,9 +18,9 @@ from utils.materials import get_material
 #   turntable about the mount normal.
 # - flange: at the far end of the last tube, +X pointing out of it.
 # - tool0: same point, +Z pointing out (the approach axis); X/Y as UR's
-#   flange->tool0. The chain tip registered with micard-metrics. Targets given
-#   in another convention (micard-env approaches along a target's -Z) are
-#   converted to tool0 poses in evaluation/scenario.py, not here.
+#   flange->tool0. The chain tip registered with micard-metrics. Targets are
+#   tool0 poses already (micard-env's convention too; see
+#   evaluation/scenario.py).
 # link_{n-1}'s own frame is at the last *joint*, so it is never the tip: it
 # would drop the final tube from reach and put a payload on the joint axis.
 FLANGE_LINK = "flange"

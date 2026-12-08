@@ -96,9 +96,9 @@ class ProblemConfig:
     # The task scenario, all in one shared world frame (see evaluation/scenario.py):
     # mount_ports  [{name, position, rpy, touches?}] where the base can mount;
     #              the base_port gene indexes this list.
-    # targets      [{name, position, rpy?, payload_kg?}] tool poses; the tool
-    #              approaches along its -Z. A target named like the chosen
-    #              mount port is skipped.
+    # targets      [{name, position, rpy?, payload_kg?}] tool0 poses: +Z is the
+    #              tool axis, into the work (no rpy: straight down). A target
+    #              named like the chosen mount port is skipped.
     # obstacles    [{name, position, rpy?, box|cylinder|sphere|mesh}] keep-out geometry.
     # gravity      [x, y, z] m/s^2; None = the service default (Earth, -Z).
     # task_dir     [x, y, z] direction the task works along, or None.
