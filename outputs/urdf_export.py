@@ -160,13 +160,18 @@ def design_to_srdf(design, name="micard_arm"):
     return robot
 
 
-def export_urdf(design, out_dir, name="micard_arm"):
-    """Write <name>.urdf and <name>.srdf; return their paths [MICARD 4.0.1]."""
+def export_urdf(design, out_dir, name="micard_arm", basename=None):
+    """Write <basename>.urdf and <basename>.srdf; return their paths [MICARD 4.0.1].
+
+    `name` is the robot's name inside the files; `basename` (default: name)
+    is the file stem.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    urdf_path = out_dir / f"{name}.urdf"
-    srdf_path = out_dir / f"{name}.srdf"
+    stem = basename or name
+    urdf_path = out_dir / f"{stem}.urdf"
+    srdf_path = out_dir / f"{stem}.srdf"
 
     ET.ElementTree(design_to_urdf(design, name)).write(
         urdf_path, encoding="unicode", xml_declaration=True)

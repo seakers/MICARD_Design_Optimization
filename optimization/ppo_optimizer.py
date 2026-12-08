@@ -74,7 +74,7 @@ def run_ppo_optimization(problem, epochs=40, mini_batch_size=32,
             all_constraint_vals.append(cvals)
             all_metrics.append(metrics)
             if session and not is_constrained:
-                design_id = session.save_design(problem.last_design, algorithm="random_search")
+                design_id = session.save_design(problem.last_design, algorithm="ppo")
                 all_design_ids.append(design_id)
             else:
                 all_design_ids.append(None)

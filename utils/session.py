@@ -34,15 +34,46 @@ class Session:
     def _timestamp(self):
         return datetime.now().strftime("%H%M%S_%f")
 
+    # One folder per saved design, designs/<design_id>/, holding these files
+    # (paths relative to the session root; see design_files()).
+    DESIGN_FILES = {
+        "design": "design.json",      # Design.to_dict(): genes decoded + every metric
+        "urdf": "robot.urdf",         # robot named <design_id>; self-contained, no meshes
+        "srdf": "robot.srdf",
+        "bom_json": "bom.json",
+        "bom_csv": "bom.csv",
+        "viewer": "viewer.html",      # standalone three.js viewer
+    }
+
+    def design_dir(self, design_id):
+        return self.dirs["designs"] / design_id
+
+    def design_files(self, design_id):
+        """{kind: path relative to the session root} for a saved design."""
+        return {kind: f"designs/{design_id}/{fname}"
+                for kind, fname in self.DESIGN_FILES.items()}
+
     def save_design(self, design, algorithm, name=None):
-        """Persist a Design (complete or partial) for future reference [5.0.1]."""
+        """Persist a Design (complete or partial) for future reference [5.0.1].
+
+        Writes designs/<id>/ (see DESIGN_FILES) and returns the id.
+        """
         name = name or f"design_{self._timestamp()}"
-        path = self.dirs["designs"] / f"{name}.json"
-        path.write_text(json.dumps(design.to_dict(algorithm), indent=2), encoding="utf-8")
-        urdf_path, srdf_path = export_urdf(design, self.dirs["designs"], name)
-        bom_json_path, bom_csv_path = export_bom(design, self.dirs["designs"], name)
-        viewer_path = export_viewer(design, self.dirs["designs"], name)
+        folder = self.design_dir(name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / self.DESIGN_FILES["design"]).write_text(
+            json.dumps(design.to_dict(algorithm), indent=2, default=str), encoding="utf-8")
+        export_urdf(design, folder, name, basename="robot")
+        export_bom(design, folder, name, basename="bom")
+        export_viewer(design, folder, name, basename="viewer")
         return name
+
+    def update_design_metrics(self, design_id, metrics):
+        """Merge more metrics into a saved design's design.json."""
+        path = self.design_dir(design_id) / self.DESIGN_FILES["design"]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("metrics", {}).update(metrics)
+        path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
 
     def log_prompt(self, text, meta=None):
         """Save a prompt sent to an LLM [5.0.2]."""

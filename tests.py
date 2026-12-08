@@ -716,3 +716,30 @@ def test_ga_drives_violation_down_and_keeps_feasible():
     feasible = ~np.asarray(res["all_constraints"], dtype=bool)
     last_gen = feasible[-12:]
     assert feasible.any() and last_gen.mean() > 0.5
+
+
+# --- Session: one folder per saved design --------------------------------------------
+
+from utils.session import Session
+
+
+def test_save_design_writes_one_folder_per_design(tmp_path):
+    session = Session(root=tmp_path, session_id="run1")
+    seg = Segment(motor={"weight_g": 100.0, "cost_usd": 1.0, "nominal_torque_nm": 1.0},
+                  orientation="pitch", link_length_m=0.3, tube_outer_d_m=0.025,
+                  tube_wall_m=0.0015, material="carbon_fiber")
+    design_id = session.save_design(Design(segments=[seg]), algorithm="genetic_algorithm",
+                                    name="design_a")
+    assert design_id == "design_a"
+    folder = tmp_path / "run1" / "designs" / "design_a"
+    assert sorted(p.name for p in folder.iterdir()) == sorted(Session.DESIGN_FILES.values())
+    assert not list((tmp_path / "run1" / "designs").glob("*.*"))    # nothing flat
+    files = session.design_files("design_a")
+    assert files["urdf"] == "designs/design_a/robot.urdf"
+    assert all((tmp_path / "run1" / p).exists() for p in files.values())
+    assert '<robot name="design_a"' in (folder / "robot.urdf").read_text()
+    data = json.loads((folder / "design.json").read_text())
+    assert data["algorithm"] == "genetic_algorithm" and len(data["segments"]) == 1
+
+    session.update_design_metrics("design_a", {"reach_fraction": 1.0})
+    assert json.loads((folder / "design.json").read_text())["metrics"]["reach_fraction"] == 1.0

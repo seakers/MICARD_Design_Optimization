@@ -312,13 +312,26 @@ Usable metric keys (anything the registered metrics emit): `manipulability`, `ma
   available it falls back to plotting that one run [14].
 - `utils/session.py` — a `Session` creates a timestamped folder
   (`<output_root>/<session_id>/`, default `output_root="designs"`) with subfolders for
-  every traceability artifact: `designs/` (`save_design`), `intermediate/`
+  every traceability artifact: `designs/` (`save_design`, below), `intermediate/`
   (`log_intermediate`, used for per-design objectives, GA/PPO training curves,
   reachability reports, and the run config — which now also records the resolved
   problem config), `prompts/` and `responses/` (`log_prompt`/`log_response`, for any
-  LLM-in-the-loop steps), `outputs/` (URDF/SRDF/BOM/plots/viewer), and `meta/`
+  LLM-in-the-loop steps), `outputs/` (`design_points.csv` and the plots), and `meta/`
   (auto-logged session id + creation time). Every write is timestamped and
   JSON-serialized, so a full run is reconstructable after the fact.
+- Every feasible design the optimizers find is saved in its own folder,
+  `designs/<design_id>/`:
+
+  | File | Contents |
+  |---|---|
+  | `design.json` | the design (`Design.to_dict()`) with all its metrics; exported candidates also get their reachability report |
+  | `robot.urdf`, `robot.srdf` | the arm, with `<robot name="<design_id>">`; self-contained, no meshes |
+  | `bom.json`, `bom.csv` | bill of materials |
+  | `viewer.html` | standalone 3D viewer |
+
+  `design_id` is the same id as the `design_id` column of `design_points.csv`. Each
+  exported candidate in `run()`'s result carries its `design_id` and a `files` map of
+  these paths, relative to `session_root`.
 
 ## Running
 
