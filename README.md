@@ -311,7 +311,10 @@ Usable metric keys (anything the registered metrics emit): `manipulability`, `ma
   median line with an interquartile band across runs; when only a single HV history is
   available it falls back to plotting that one run [14].
 - `utils/session.py` — a `Session` creates a timestamped folder
-  (`<output_root>/<session_id>/`, default `output_root="designs"`) with subfolders for
+  (`<output_root>/<session_id>/`, default `output_root="designs"`). The
+  `session_id` is the start time, `YYYYmmdd_HHMMSS`. A run that starts in the same
+  second under the same `output_root` gets `_2`, `_3`, … instead of sharing the
+  folder. The folder has subfolders for
   every traceability artifact: `designs/` (`save_design`, below), `intermediate/`
   (`log_intermediate`, used for per-design objectives, GA/PPO training curves,
   reachability reports, and the run config — which now also records the resolved

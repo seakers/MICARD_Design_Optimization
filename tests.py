@@ -743,3 +743,23 @@ def test_save_design_writes_one_folder_per_design(tmp_path):
 
     session.update_design_metrics("design_a", {"reach_fraction": 1.0})
     assert json.loads((folder / "design.json").read_text())["metrics"]["reach_fraction"] == 1.0
+
+
+def test_sessions_started_in_the_same_second_get_their_own_folders(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import utils.session as session_mod
+
+    class _FrozenNow:
+        @staticmethod
+        def now():
+            from datetime import datetime as real
+            return real(2026, 12, 8, 10, 10, 12)
+
+    monkeypatch.setattr(session_mod, "datetime", _FrozenNow)
+    with ThreadPoolExecutor(6) as pool:
+        sessions = list(pool.map(lambda _: Session(root=tmp_path), range(6)))
+    ids = sorted(s.session_id for s in sessions)
+    assert ids == sorted(["20261208_101012"] + [f"20261208_101012_{n}" for n in range(2, 7)])
+    assert len({s.root for s in sessions}) == 6
+    # an explicit id is the caller's choice and may be reused
+    assert Session(root=tmp_path, session_id="20261208_101012").session_id == "20261208_101012"

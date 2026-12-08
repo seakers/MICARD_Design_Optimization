@@ -15,8 +15,16 @@ from outputs.visualization import export_viewer
 
 class Session:
     def __init__(self, root="designs", session_id=None):
-        self.session_id = session_id or datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.root = Path(root) / self.session_id
+        # Without an explicit id, the session id is the start time to the
+        # second, claimed with an exclusive mkdir: a second run starting in
+        # the same second under the same root (two agents in one project)
+        # gets <time>_2, _3, ... rather than silently sharing the folder. An
+        # explicit session_id is the caller's choice and may reuse a folder.
+        if session_id is None:
+            self.session_id, self.root = self._claim(Path(root),
+                                                     datetime.now().strftime("%Y%m%d_%H%M%S"))
+        else:
+            self.session_id, self.root = session_id, Path(root) / session_id
         # Subfolders reflect the required output/traceability artifacts [MICARD 4.0, 5.0].
         self.dirs = {
             "designs": self.root / "designs",
@@ -30,6 +38,18 @@ class Session:
             d.mkdir(parents=True, exist_ok=True)
         self._log_meta({"session_id": self.session_id,
                         "created": datetime.now().isoformat()})
+
+    @staticmethod
+    def _claim(root, base):
+        root.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while True:
+            session_id = base if n == 1 else f"{base}_{n}"
+            try:
+                (root / session_id).mkdir()
+                return session_id, root / session_id
+            except FileExistsError:
+                n += 1
 
     def _timestamp(self):
         return datetime.now().strftime("%H%M%S_%f")
