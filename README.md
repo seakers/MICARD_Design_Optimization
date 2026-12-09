@@ -256,16 +256,15 @@ roll-pitch-yaw in radians (URDF's convention, = micard-env's Z·Y·X `rotation_d
   the obstacles the base sits on, so the first link resting against that surface isn't
   a collision. The design's `base_port` gene picks one, so their count replaces
   `--n-ports`.
-- `targets` — `{name, position, rpy?, payload_kg?}` target poses in **micard-env's
-  work-target convention: the tool approaches along the target's −Z**, so
-  `rpy: [0, 0, 0]` approaches straight down. The URDF keeps the standard `tool0` (+Z
-  out of the tool), and each target is converted to the `tool0` pose that reaches it
-  (a 180° turn about the target's X). `payload_kg` is what
+- `targets` — `{name, position, rpy?, payload_kg?}`: each is **the `tool0` pose that
+  reaches the target** — +Z is the tool axis, pointing out of the tool and into the
+  work, so `rpy: [π, 0, 0]` approaches straight down. This is micard-env's convention
+  too: a work target's `rotation_deg` puts its +Z into the surface it sits on, and
+  `micard_metrics` uses it as the `tool0` pose unchanged. `payload_kg` is what
   the arm holds at that target. A target named like the chosen mount port is skipped
   (the arm can't reach the port it's bolted to).
-  *Known gap (to revisit):* micard-env payload pickup/drop-off points have no approach
-  orientation, so they arrive without `rpy` and are treated as identity (straight
-  down), which is not the same as "any orientation".
+  *Known gap (to revisit):* a target without `rpy` is approached straight down, which
+  is not the same as "any orientation".
 - `obstacles` — `{name, position, rpy?}` plus exactly one of `box: [L, W, H]` (full
   extents), `cylinder: [radius, length]` (along Z), `sphere: radius` or `mesh: <path
   the metrics service can open>` (with optional `up_axis: "y"` and `mesh_scale`,
@@ -311,14 +310,30 @@ Usable metric keys (anything the registered metrics emit): `manipulability`, `ma
   median line with an interquartile band across runs; when only a single HV history is
   available it falls back to plotting that one run [14].
 - `utils/session.py` — a `Session` creates a timestamped folder
-  (`<output_root>/<session_id>/`, default `output_root="designs"`) with subfolders for
-  every traceability artifact: `designs/` (`save_design`), `intermediate/`
+  (`<output_root>/<session_id>/`, default `output_root="designs"`). The
+  `session_id` is the start time, `YYYYmmdd_HHMMSS`. A run that starts in the same
+  second under the same `output_root` gets `_2`, `_3`, … instead of sharing the
+  folder. The folder has subfolders for
+  every traceability artifact: `designs/` (`save_design`, below), `intermediate/`
   (`log_intermediate`, used for per-design objectives, GA/PPO training curves,
   reachability reports, and the run config — which now also records the resolved
   problem config), `prompts/` and `responses/` (`log_prompt`/`log_response`, for any
-  LLM-in-the-loop steps), `outputs/` (URDF/SRDF/BOM/plots/viewer), and `meta/`
+  LLM-in-the-loop steps), `outputs/` (`design_points.csv` and the plots), and `meta/`
   (auto-logged session id + creation time). Every write is timestamped and
   JSON-serialized, so a full run is reconstructable after the fact.
+- Every feasible design the optimizers find is saved in its own folder,
+  `designs/<design_id>/`:
+
+  | File | Contents |
+  |---|---|
+  | `design.json` | the design (`Design.to_dict()`) with all its metrics; exported candidates also get their reachability report |
+  | `robot.urdf`, `robot.srdf` | the arm, with `<robot name="<design_id>">`; self-contained, no meshes |
+  | `bom.json`, `bom.csv` | bill of materials |
+  | `viewer.html` | standalone 3D viewer |
+
+  `design_id` is the same id as the `design_id` column of `design_points.csv`. Each
+  exported candidate in `run()`'s result carries its `design_id` and a `files` map of
+  these paths, relative to `session_root`.
 
 ## Running
 

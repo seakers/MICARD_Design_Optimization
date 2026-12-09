@@ -331,7 +331,7 @@ def test_summarize_rows_aggregates_statics():
 
 from evaluation import scenario as scn
 
-DOWN = [0.0, 0.0, 0.0]   # tool approaches along its -Z: straight down
+DOWN = [np.pi, 0.0, 0.0]   # tool0 +Z (the tool axis) pointing straight down
 SCENE = {
     "mount_ports": [{"name": "p0", "position": [0.0, 0.0, 0.0]},
                     {"name": "p1", "position": [0.5, 0.0, 0.0]},
@@ -358,10 +358,27 @@ def test_targets_expressed_in_mount_frame_and_mount_port_skipped():
     assert [name for name, _, _ in out] == ["p0", "pick"]    # p1 is the mount
     T = np.array(out[1][1]["matrix"])
     assert T[:3, 3] == pytest.approx([0.5, 0.3, 0.3])       # pick, relative to p1
-    # micard-env target approaches along its -Z (down); tool0 approaches along
-    # its own +Z, so the tool0 pose has +Z pointing down.
+    # A target's rpy is the tool0 pose itself: +Z (the tool axis) points down.
     assert T[:3, 2] == pytest.approx([0.0, 0.0, -1.0])
     assert [m for _, _, m in out] == [0.25, 0.5]            # own payload, else default
+
+
+def test_ui_work_target_on_a_surface_points_the_tool_into_it():
+    # micard-ui's default for a work target placed on a box top: rotation_deg
+    # [-180, 0, 180], whose +Z points into the surface. Taken as the tool0 pose
+    # unchanged, the tool points down at the box -- not up out of it.
+    scene = dict(SCENE, mount_ports=[], targets=[
+        {"name": "on_top", "position": [0.5, 0.0, 0.5], "rpy": [-np.pi, 0.0, np.pi]}])
+    (_, pose, _), = scn.targets_in_base(_Mounted(0), scene)
+    assert np.array(pose["matrix"])[:3, 2] == pytest.approx([0.0, 0.0, -1.0])
+
+
+def test_target_without_rpy_is_approached_straight_down():
+    scene = dict(SCENE, mount_ports=[], targets=[{"name": "pick", "position": [0.5, 0.0, 0.2]}])
+    (_, pose, _), = scn.targets_in_base(_Mounted(0), scene)
+    T = np.array(pose["matrix"])
+    assert T[:3, :3] == pytest.approx(scn.rpy_matrix([np.pi, 0.0, 0.0]))
+    assert T[:3, 3] == pytest.approx([0.5, 0.0, 0.2])
 
 
 def test_rotated_mount_rotates_targets_and_gravity():
@@ -716,3 +733,50 @@ def test_ga_drives_violation_down_and_keeps_feasible():
     feasible = ~np.asarray(res["all_constraints"], dtype=bool)
     last_gen = feasible[-12:]
     assert feasible.any() and last_gen.mean() > 0.5
+
+
+# --- Session: one folder per saved design --------------------------------------------
+
+from utils.session import Session
+
+
+def test_save_design_writes_one_folder_per_design(tmp_path):
+    session = Session(root=tmp_path, session_id="run1")
+    seg = Segment(motor={"weight_g": 100.0, "cost_usd": 1.0, "nominal_torque_nm": 1.0},
+                  orientation="pitch", link_length_m=0.3, tube_outer_d_m=0.025,
+                  tube_wall_m=0.0015, material="carbon_fiber")
+    design_id = session.save_design(Design(segments=[seg]), algorithm="genetic_algorithm",
+                                    name="design_a")
+    assert design_id == "design_a"
+    folder = tmp_path / "run1" / "designs" / "design_a"
+    assert sorted(p.name for p in folder.iterdir()) == sorted(Session.DESIGN_FILES.values())
+    assert not list((tmp_path / "run1" / "designs").glob("*.*"))    # nothing flat
+    files = session.design_files("design_a")
+    assert files["urdf"] == "designs/design_a/robot.urdf"
+    assert all((tmp_path / "run1" / p).exists() for p in files.values())
+    assert '<robot name="design_a"' in (folder / "robot.urdf").read_text()
+    data = json.loads((folder / "design.json").read_text())
+    assert data["algorithm"] == "genetic_algorithm" and len(data["segments"]) == 1
+
+    session.update_design_metrics("design_a", {"reach_fraction": 1.0})
+    assert json.loads((folder / "design.json").read_text())["metrics"]["reach_fraction"] == 1.0
+
+
+def test_sessions_started_in_the_same_second_get_their_own_folders(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import utils.session as session_mod
+
+    class _FrozenNow:
+        @staticmethod
+        def now():
+            from datetime import datetime as real
+            return real(2026, 12, 8, 10, 10, 12)
+
+    monkeypatch.setattr(session_mod, "datetime", _FrozenNow)
+    with ThreadPoolExecutor(6) as pool:
+        sessions = list(pool.map(lambda _: Session(root=tmp_path), range(6)))
+    ids = sorted(s.session_id for s in sessions)
+    assert ids == sorted(["20261208_101012"] + [f"20261208_101012_{n}" for n in range(2, 7)])
+    assert len({s.root for s in sessions}) == 6
+    # an explicit id is the caller's choice and may be reused
+    assert Session(root=tmp_path, session_id="20261208_101012").session_id == "20261208_101012"

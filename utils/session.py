@@ -15,8 +15,16 @@ from outputs.visualization import export_viewer
 
 class Session:
     def __init__(self, root="designs", session_id=None):
-        self.session_id = session_id or datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.root = Path(root) / self.session_id
+        # Without an explicit id, the session id is the start time to the
+        # second, claimed with an exclusive mkdir: a second run starting in
+        # the same second under the same root (two agents in one project)
+        # gets <time>_2, _3, ... rather than silently sharing the folder. An
+        # explicit session_id is the caller's choice and may reuse a folder.
+        if session_id is None:
+            self.session_id, self.root = self._claim(Path(root),
+                                                     datetime.now().strftime("%Y%m%d_%H%M%S"))
+        else:
+            self.session_id, self.root = session_id, Path(root) / session_id
         # Subfolders reflect the required output/traceability artifacts [MICARD 4.0, 5.0].
         self.dirs = {
             "designs": self.root / "designs",
@@ -31,18 +39,61 @@ class Session:
         self._log_meta({"session_id": self.session_id,
                         "created": datetime.now().isoformat()})
 
+    @staticmethod
+    def _claim(root, base):
+        root.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while True:
+            session_id = base if n == 1 else f"{base}_{n}"
+            try:
+                (root / session_id).mkdir()
+                return session_id, root / session_id
+            except FileExistsError:
+                n += 1
+
     def _timestamp(self):
         return datetime.now().strftime("%H%M%S_%f")
 
+    # One folder per saved design, designs/<design_id>/, holding these files
+    # (paths relative to the session root; see design_files()).
+    DESIGN_FILES = {
+        "design": "design.json",      # Design.to_dict(): genes decoded + every metric
+        "urdf": "robot.urdf",         # robot named <design_id>; self-contained, no meshes
+        "srdf": "robot.srdf",
+        "bom_json": "bom.json",
+        "bom_csv": "bom.csv",
+        "viewer": "viewer.html",      # standalone three.js viewer
+    }
+
+    def design_dir(self, design_id):
+        return self.dirs["designs"] / design_id
+
+    def design_files(self, design_id):
+        """{kind: path relative to the session root} for a saved design."""
+        return {kind: f"designs/{design_id}/{fname}"
+                for kind, fname in self.DESIGN_FILES.items()}
+
     def save_design(self, design, algorithm, name=None):
-        """Persist a Design (complete or partial) for future reference [5.0.1]."""
+        """Persist a Design (complete or partial) for future reference [5.0.1].
+
+        Writes designs/<id>/ (see DESIGN_FILES) and returns the id.
+        """
         name = name or f"design_{self._timestamp()}"
-        path = self.dirs["designs"] / f"{name}.json"
-        path.write_text(json.dumps(design.to_dict(algorithm), indent=2), encoding="utf-8")
-        urdf_path, srdf_path = export_urdf(design, self.dirs["designs"], name)
-        bom_json_path, bom_csv_path = export_bom(design, self.dirs["designs"], name)
-        viewer_path = export_viewer(design, self.dirs["designs"], name)
+        folder = self.design_dir(name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / self.DESIGN_FILES["design"]).write_text(
+            json.dumps(design.to_dict(algorithm), indent=2, default=str), encoding="utf-8")
+        export_urdf(design, folder, name, basename="robot")
+        export_bom(design, folder, name, basename="bom")
+        export_viewer(design, folder, name, basename="viewer")
         return name
+
+    def update_design_metrics(self, design_id, metrics):
+        """Merge more metrics into a saved design's design.json."""
+        path = self.design_dir(design_id) / self.DESIGN_FILES["design"]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("metrics", {}).update(metrics)
+        path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
 
     def log_prompt(self, text, meta=None):
         """Save a prompt sent to an LLM [5.0.2]."""

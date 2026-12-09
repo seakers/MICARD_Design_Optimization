@@ -47,17 +47,21 @@ def build_bom(design):
     return items, summary
 
 
-def export_bom(design, out_dir, name="micard_arm"):
-    """Write the BOM as both JSON and CSV; return their paths [MICARD 4.0.3]."""
+def export_bom(design, out_dir, name="micard_arm", basename=None):
+    """Write the BOM as both JSON and CSV; return their paths [MICARD 4.0.3].
+
+    Files are <basename>.json/.csv (default basename: <name>_bom).
+    """
+    stem = basename or f"{name}_bom"
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     items, summary = build_bom(design)
 
-    json_path = out_dir / f"{name}_bom.json"
+    json_path = out_dir / f"{stem}.json"
     json_path.write_text(json.dumps({"items": items, "summary": summary},
                                     indent=2), encoding="utf-8")
 
-    csv_path = out_dir / f"{name}_bom.csv"
+    csv_path = out_dir / f"{stem}.csv"
     if items:
         with csv_path.open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=list(items[0].keys()))

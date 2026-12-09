@@ -273,8 +273,11 @@ animate();
 """
 
 
-def export_viewer(design, out_dir, name="micard_arm"):
-    """Write an interactive three.js URDF viewer HTML for a Design [robot_chat 11]."""
+def export_viewer(design, out_dir, name="micard_arm", basename=None):
+    """Write an interactive three.js URDF viewer HTML for a Design [robot_chat 11].
+
+    The file is <basename>.html (default basename: <name>_viewer).
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -287,7 +290,7 @@ def export_viewer(design, out_dir, name="micard_arm"):
                  .replace("__META__", f"{design.dof} DOF, base port {design.base_port}")
                  .replace("__ROBOT_JSON__", payload))
 
-    html_path = out_dir / f"{name}_viewer.html"
+    html_path = out_dir / f"{basename or name + '_viewer'}.html"
     html_path.write_text(html_text, encoding="utf-8")
     return html_path
 

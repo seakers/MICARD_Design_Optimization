@@ -15,14 +15,14 @@ All poses are in one shared world frame (the environment's), Z up:
   lists obstacle names the base is mounted on: the first link sits flush
   against them, so that contact is not a collision. The design's base_port
   gene indexes this list.
-- targets: target poses, as {name, position, rpy?, payload_kg?}, in
-  micard-env's work-target convention: the tool approaches along the
-  target's -Z, so rpy (0, 0, 0) approaches straight down. The URDF's tool0
-  follows the ROS-Industrial convention instead (+Z out of the tool, the
-  approach axis), so each target is turned 180 deg about its X into the
-  tool0 pose that reaches it (TARGET_TO_TOOL0). rpy may be omitted: the pose
-  is then identity -- TODO(revisit): micard-env payload pickup/dropoff points carry no
-  approach orientation, and identity is not the same as "any orientation".
+- targets: target poses, as {name, position, rpy?, payload_kg?}. The pose
+  is the tool0 pose that reaches the target: +Z is the tool axis, pointing
+  out of the tool and into the work (the ROS-Industrial tool0 convention,
+  and micard-env's: a work target's rotation_deg puts its +Z into the
+  surface it is placed on, and micard_metrics takes it as the tool0 pose
+  as is). So rpy (pi, 0, 0) approaches straight down. rpy may be omitted:
+  the target is then approached straight down (TARGET_DEFAULT_RPY) --
+  TODO(revisit): that is not the same as "any orientation".
   payload_kg is what the arm holds at that target (falls back to the
   config-wide payload_kg). A target named like the chosen mount port is
   skipped -- the arm cannot reach the port it is bolted to.
@@ -124,8 +124,8 @@ def target_payload_kg(target, scenario=None):
     return own if own is not None else scenario["payload_kg"]
 
 
-# Target frame (approach along -Z) -> tool0 frame (approach along +Z): Rx(pi).
-TARGET_TO_TOOL0 = np.diag([1.0, -1.0, -1.0, 1.0])
+# A target without rpy: tool0 +Z pointing straight down (world -Z).
+TARGET_DEFAULT_RPY = (np.pi, 0.0, 0.0)
 
 
 def targets_in_base(design, scenario=None):
@@ -142,8 +142,9 @@ def targets_in_base(design, scenario=None):
     for t in scenario["targets"]:
         if skip is not None and t.get("name") == skip:
             continue
+        pose = t if t.get("rpy") is not None else dict(t, rpy=TARGET_DEFAULT_RPY)
         out.append((t.get("name"),
-                    {"matrix": (inv @ pose_matrix(t) @ TARGET_TO_TOOL0).tolist()},
+                    {"matrix": (inv @ pose_matrix(pose)).tolist()},
                     target_payload_kg(t, scenario)))
     return out
 

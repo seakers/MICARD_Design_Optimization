@@ -18,9 +18,9 @@ from utils.materials import get_material
 #   turntable about the mount normal.
 # - flange: at the far end of the last tube, +X pointing out of it.
 # - tool0: same point, +Z pointing out (the approach axis); X/Y as UR's
-#   flange->tool0. The chain tip registered with micard-metrics. Targets given
-#   in another convention (micard-env approaches along a target's -Z) are
-#   converted to tool0 poses in evaluation/scenario.py, not here.
+#   flange->tool0. The chain tip registered with micard-metrics. Targets are
+#   tool0 poses already (micard-env's convention too; see
+#   evaluation/scenario.py).
 # link_{n-1}'s own frame is at the last *joint*, so it is never the tip: it
 # would drop the final tube from reach and put a payload on the joint axis.
 FLANGE_LINK = "flange"
@@ -160,13 +160,18 @@ def design_to_srdf(design, name="micard_arm"):
     return robot
 
 
-def export_urdf(design, out_dir, name="micard_arm"):
-    """Write <name>.urdf and <name>.srdf; return their paths [MICARD 4.0.1]."""
+def export_urdf(design, out_dir, name="micard_arm", basename=None):
+    """Write <basename>.urdf and <basename>.srdf; return their paths [MICARD 4.0.1].
+
+    `name` is the robot's name inside the files; `basename` (default: name)
+    is the file stem.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    urdf_path = out_dir / f"{name}.urdf"
-    srdf_path = out_dir / f"{name}.srdf"
+    stem = basename or name
+    urdf_path = out_dir / f"{stem}.urdf"
+    srdf_path = out_dir / f"{stem}.srdf"
 
     ET.ElementTree(design_to_urdf(design, name)).write(
         urdf_path, encoding="unicode", xml_declaration=True)

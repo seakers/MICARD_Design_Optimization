@@ -75,14 +75,19 @@ def export_top_designs(method, results, design_space, session, problem,
         name=method.key,
     )
 
+    design_ids = results.get("all_design_ids") or [None] * len(all_des)
     manifest = []
     for rank, idx in enumerate(pareto_idx[:max_designs]):
         design = design_space.decode(np.asarray(all_des[idx], dtype=float))
         name = f"{method.key}_design_{rank}"
+        # The optimizers save every feasible design as they go; an exported
+        # candidate is always feasible, so it normally has its folder already.
+        design_id = design_ids[idx] or session.save_design(design, algorithm=method.key)
 
         report = screen_reachability(design, session=session)
         if report:
             design.metrics.update(report)
+            session.update_design_metrics(design_id, report)
 
         objectives = dict(zip(problem.objective_keys, (float(v) for v in all_obj[idx])))
         session.log_intermediate(f"{name}_objectives", objectives)
@@ -91,6 +96,9 @@ def export_top_designs(method, results, design_space, session, problem,
         manifest.append({
             "name": name,
             "rank": rank,
+            "design_id": design_id,
+            # Relative to session_root: designs/<design_id>/robot.urdf etc.
+            "files": session.design_files(design_id),
             "objectives": objectives,
             "reachability": report or None,
         })
