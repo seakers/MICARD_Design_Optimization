@@ -8,6 +8,7 @@ existing convention.
 from copy import deepcopy
 import numpy as np
 from bisect import bisect_left, insort
+import sys
 
 
 def is_pareto_efficient(points, return_mask=True):
@@ -50,12 +51,10 @@ def _hv2d(points, ref_point):
     order = np.argsort(pts[:, 0])
     pts = pts[order]
     area = 0.0
-    prev_x = ref_point[0]
     best_y = ref_point[1]
     for x, y in pts:
         if y < best_y:
-            area += (prev_x - x) * (ref_point[1] - y)
-            prev_x = x
+            area += (ref_point[0] - x) * (best_y - y)
             best_y = y
     return float(area)
 
@@ -101,7 +100,7 @@ def _hv3d(points, ref_point):
 
         # If the left neighbor already has y' <= y, the new (x, y) is dominated
         # in the projected plane and contributes no new area.
-        if front[i - 1][1] <= y:
+        if front[i - 1][1] <= y or (front[i][0] == x and front[i][1] <= y):
             continue
 
         # Remove points strictly dominated by (x, y): those with x' >= x and
@@ -155,13 +154,9 @@ def _hv_recursive(points, ref_point):
     order = np.argsort(points[:, 0])
     pts = points[order]
     volume = 0.0
-    prev_x = pts[0, 0]
-    for i in range(len(pts)):
-        x = pts[i, 0]
-        volume += _hv_recursive(pts[: i + 1, 1:], ref_point[1:]) * (x - prev_x)
-        prev_x = x
-    # Final slab to the reference along the first axis.
-    volume += _hv_recursive(pts[:, 1:], ref_point[1:]) * (ref_point[0] - prev_x)
+    for i in range(1, len(pts)):
+        volume += _hv_recursive(pts[:i, 1:], ref_point[1:]) * (pts[i, 0] - pts[i - 1, 0])
+    volume += _hv_recursive(pts[:, 1:], ref_point[1:]) * (ref_point[0] - pts[-1, 0])
     return float(volume)
 
 
@@ -180,6 +175,18 @@ def hypervolume(front_points, ref_point):
     return _hv_recursive(front_points, np.asarray(ref_point, dtype=float))
 
 
+def compute_max_values(all_obj, margin=1.1, eps=1e-6):
+    """Per-objective scale from every design given (feasible or not).
+    Assumes objectives are >= 0, as everywhere else here."""
+    all_obj = np.asarray(all_obj, dtype=float)
+    if all_obj.size == 0:
+        raise ValueError("can't derive max_values from zero designs")
+    vals = np.where(np.isfinite(all_obj), all_obj, -np.inf)
+    mx = vals.max(axis=0)
+    mx[~np.isfinite(mx)] = 0.0
+    return mx * margin + eps
+
+
 def normalize_objectives(all_obj, objective_min_max, max_values=None):
     """Normalize + flip-to-minimization, matching the reference convention.
 
@@ -196,14 +203,16 @@ def normalize_objectives(all_obj, objective_min_max, max_values=None):
         (hv_obj, max_values) where hv_obj is minimization-normalized.
     """
     all_obj = np.asarray(all_obj, dtype=float)
-    if max_values is None:
-        max_values = np.max(all_obj, axis=0) * 1.1 + 1e-6  # avoid div-by-zero
-
+    max_values = (compute_max_values(all_obj) if max_values is None
+                  else np.asarray(max_values, dtype=float))
     norm_obj = all_obj / max_values
-    hv_obj = deepcopy(norm_obj)
+    hv_obj = norm_obj.copy()
     for i, mm in enumerate(objective_min_max):
         if mm.lower() == "max":
-            hv_obj[:, i] = 1.0 - norm_obj[:, i]  # flip maximization
+            hv_obj[:, i] = 1.0 - norm_obj[:, i]
+    # A fixed (e.g. reused) scale can be exceeded by a new design; a "max"
+    # objective above its max_value would go negative and push HV past 1.
+    np.maximum(hv_obj, 0.0, out=hv_obj)
     return hv_obj, max_values
 
 
@@ -224,13 +233,21 @@ def pareto_progress(all_obj, all_constraints, objective_min_max,
         ref_point = np.ones(num_objectives)
 
     # Map infeasible designs to the reference point (max for min-objs, 0 for max-objs).
-    hv_obj_tmp, max_values = normalize_objectives(
-        np.where(all_constraints[:, None], 0.0, all_obj), objective_min_max, max_values
-    )
-    ref_values = max_values * ref_point
-    ref_values[~min_mask[:num_objectives]] = 0.0
-    all_obj[all_constraints] = ref_values
+    max_values = (compute_max_values(all_obj) if max_values is None
+                  else np.asarray(max_values, dtype=float))
+    feasible = all_obj[~all_constraints]
+    if len(feasible):
+        over = np.where(np.any(feasible > max_values, axis=0))[0]
+        if len(over):
+            print(f"WARNING: feasible designs exceed max_values on objective(s) "
+                  f"{over.tolist()}; their hypervolume is capped at the scale's edge",
+                  file=sys.stderr)
 
+    # Infeasible designs sit at the reference point (max_value for "min",
+    # 0 for "max"), so they never add hypervolume.
+    ref_values = max_values * ref_point
+    ref_values[~min_mask] = 0.0
+    all_obj[all_constraints] = ref_values
     hv_obj, _ = normalize_objectives(all_obj, objective_min_max, max_values)
 
     hypervolumes = []

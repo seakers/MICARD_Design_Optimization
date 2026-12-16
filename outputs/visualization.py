@@ -298,7 +298,7 @@ def export_viewer(design, out_dir, name="micard_arm", basename=None):
 # --- Design-space Pareto plot (graphical representation of design space) [9] ---
 
 def export_pareto_plot(all_obj, all_constraints, objective_labels, out_dir,
-                       name="pareto", highlight_indices=None):
+                       name="pareto", highlight_indices=None, objective_min_max=None):
     """Scatter of the 3 optimization objectives, highlighting the Pareto front.
 
     Gives the required graphical representation of where each design falls in
@@ -383,16 +383,22 @@ const pareto = {
   marker: { size: 6, color: '#1f6fe5' }
 };
 
-const layout = {
-  title: '__TITLE__ design space',
-  scene: {
-    xaxis: { title: data.labels[0] },
-    yaxis: { title: data.labels[1] },
-    zaxis: { title: data.labels[2] }
-  },
-  margin: { l: 0, r: 0, t: 40, b: 0 }
-};
-Plotly.newPlot('plot', [dominated, infeasible, pareto], layout, { responsive: true });
+const is3d = data.labels.length >= 3;
+function trace(rows, name, marker) {
+  const t = { type: is3d ? 'scatter3d' : 'scatter', mode: 'markers', name,
+              x: col(rows, 0), y: col(rows, 1), marker };
+  if (is3d) t.z = col(rows, 2);
+  return t;
+}
+const traces = [
+  trace(data.dominated, 'Dominated (feasible)', { size: 3, color: '#9fb0bf', opacity: 0.55 }),
+  trace(data.infeasible, 'Infeasible', { size: 3, color: '#f4a3a3', opacity: 0.55 }),
+  trace(data.pareto, 'Pareto front', { size: 6, color: '#1f6fe5' }),
+];
+const axes = { xaxis: { title: data.labels[0] }, yaxis: { title: data.labels[1] } };
+const layout = { title: '__TITLE__ design space', margin: { l: 60, r: 20, t: 40, b: 50 },
+                 ...(is3d ? { scene: { ...axes, zaxis: { title: data.labels[2] } } } : axes) };
+Plotly.newPlot('plot', traces, layout, { responsive: true });
 </script>
 </body>
 </html>

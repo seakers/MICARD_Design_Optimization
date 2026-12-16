@@ -6,7 +6,7 @@ but uses the custom hypervolume in utils.pareto instead of pymoo [random_search 
 """
 import numpy as np
 
-from utils.pareto import pareto_progress
+from utils.pareto import pareto_progress, compute_max_values
 
 
 def run_random_search(problem, num_exec=2000, rng=None, session=None, max_values=None):
@@ -64,12 +64,10 @@ def run_random_search(problem, num_exec=2000, rng=None, session=None, max_values
     all_obj = np.array(all_obj)
     all_constraints = np.array(all_constraints)
 
-    max_values = np.max(all_obj, axis=0) * 1.1 + 1e-6  # avoid div-by-zero [random_search 5]
-
-    # Custom Pareto + hypervolume (replaces pymoo HV) [random_search 5][utils.pareto].
+    if max_values is None:
+        max_values = compute_max_values(all_obj)
     pareto_front_obj, hypervolumes = pareto_progress(
-        all_obj, all_constraints, objective_min_max, max_values=max_values
-    )
+        all_obj, all_constraints, objective_min_max, max_values=max_values)
 
     n_valid = int(np.sum(all_constraints == False))
     print(f"Random search: {n_valid} valid designs of {num_exec}.")

@@ -30,6 +30,17 @@ class DesignSpace:
         self.n_tubes = len(TUBE_PRESETS)
         self.n_materials = len(self.materials)
 
+        if min_joints < 1:
+            raise ValueError(f"min_joints must be >= 1, got {min_joints}")
+        if max_joints < min_joints:
+            raise ValueError(
+                f"max_joints={max_joints} is below min_joints={min_joints}: no arm "
+                f"length is possible. Raise max_joints or lower min_joints.")
+        if n_ports < 1:
+            raise ValueError(f"n_ports must be >= 1, got {n_ports}")
+        if len(catalog) == 0:
+            raise ValueError("catalog has no usable components (all dropped by load_catalog?)")
+
     def build_gene_space(self):
         """Return a list of gene descriptors (drop-in for optimizer loops [random_search 5])."""
         space = [

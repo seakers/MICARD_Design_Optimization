@@ -7,7 +7,7 @@ dominated sorting + crowding distance (like the reference nsga2 selection
 """
 import numpy as np
 
-from utils.pareto import is_pareto_efficient, pareto_progress
+from utils.pareto import compute_max_values, is_pareto_efficient, pareto_progress
 
 
 def _dominates(a, b, min_mask):
@@ -122,11 +122,8 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
 
     def evaluate(genes):
         objectives, is_constrained, constraint_vals, metrics = problem.evaluate(genes)
-        # Penalize infeasible designs so they sort to the back [genetic_algorithm 3].
-        obj = np.array(objectives, dtype=float)
-        if is_constrained:
-            obj = np.array(objectives) + np.sum(constraint_vals)
-        # Total violation drives Deb's constrained domination; 0 when feasible.
+        obj = np.array(objectives, dtype=float)          # raw: honest in plots / normalization
+        # Feasibility signal: Deb's rule ranks infeasible designs by this alone.
         viol = float(np.sum(constraint_vals)) if is_constrained else 0.0
         return obj, is_constrained, constraint_vals, metrics, viol
 
@@ -210,9 +207,10 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
 
     all_obj = np.array(all_obj)
     all_constraints = np.array(all_constraints)
+    if max_values is None:
+        max_values = compute_max_values(all_obj)
     pareto_front_obj, hypervolumes = pareto_progress(
-        all_obj, all_constraints, objective_min_max, max_values=max_values
-    )
+        all_obj, all_constraints, objective_min_max, max_values=max_values)
 
     return {
         "all_des": all_des,
@@ -224,4 +222,5 @@ def run_genetic_algorithm(problem, pop_size=50, n_gen=40, rng=None, session=None
         "pareto_front_obj": pareto_front_obj,
         "hypervolumes": hypervolumes,
         "num_objectives": problem.num_objectives,
+        "max_values": max_values,
     }

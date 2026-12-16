@@ -118,3 +118,25 @@ class Session:
         payload = {"timestamp": datetime.now().isoformat(), **data}
         path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
         return path
+
+    NORMALIZATION_FILE = "normalization.json"
+
+    def save_normalization(self, max_values, objective_keys, objective_min_max, source):
+        path = self.root / self.NORMALIZATION_FILE
+        path.write_text(json.dumps({
+            "session_id": self.session_id,
+            "created": datetime.now().isoformat(),
+            "source": source,
+            "objectives": [{"metric": k, "direction": d}
+                           for k, d in zip(objective_keys, objective_min_max)],
+            "max_values": [float(v) for v in max_values],
+        }, indent=2), encoding="utf-8")
+        return path
+
+    @classmethod
+    def load_normalization(cls, path):
+        """A normalization.json, or the session folder that holds one."""
+        path = Path(path)
+        if path.is_dir():
+            path = path / cls.NORMALIZATION_FILE
+        return json.loads(path.read_text(encoding="utf-8"))

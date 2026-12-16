@@ -40,7 +40,7 @@ _DEFAULT_OBJECTIVES = [
 # abs_reach_m is still emitted, so a config can add it back.
 _DEFAULT_CONSTRAINTS = [
     {"name": "mass", "type": "upper_bound", "metric": "weight",
-     "limit": 50.0, "scale": 50.0, "default": float("inf"), "clip": [0.0, 1.0]},
+     "limit": 50.0, "scale": 50.0, "default": float(1e6), "clip": [0.0, 1.0]},
     {"name": "yield", "type": "lower_bound", "metric": "min_yield_margin",
      "limit": 0.0, "scale": 1.0, "default": 1.0, "clip": [0.0, 1.0]},
     {"name": "deflection", "type": "upper_bound", "metric": "max_deflection_ratio",
@@ -188,6 +188,7 @@ class RobotArmProblem:
         # Instance-level constraints.
         self._constraints = config.constraints
         self.constraint_keys = tuple(c["name"] for c in config.constraints)
+        self.unenforced_constraints = []
 
         # Metric-key validation is deferred to the first evaluate() call, since
         # it must check against produced dict keys (e.g. abs_reach_m), not the
@@ -278,6 +279,7 @@ class RobotArmProblem:
         referenced = ({o["metric"] for o in self.config.objectives}
                       | {c["metric"] for c in self._constraints})
         skipped = sorted((referenced & optional) - produceable)
+        self.unenforced_constraints = skipped
         if skipped:
             print(f"WARNING: constraints on {skipped} are not being enforced: no "
                   f"metric produced them (is the micard-metrics service up?)")

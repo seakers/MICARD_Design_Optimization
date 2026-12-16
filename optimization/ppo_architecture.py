@@ -80,7 +80,7 @@ class Actor(nn.Module):
         self.dense_dim = params.get("dense_dim", 64)
 
         # Observation = weight vector (num_objectives), broadcast to gene tokens.
-        self.encoder = nn.Linear(1, self.dense_dim)
+        self.encoder = nn.Linear(num_objectives, self.dense_dim)
         self.positional_encoding = PositionalEncoding(self.dense_dim)
         self.transformer_decoder = CustomTransformerDecoder(
             d_model=self.dense_dim, num_layers=2,
@@ -103,12 +103,9 @@ class Actor(nn.Module):
             self.optimizer, step_size=1000, gamma=0.9)
 
     def _tokens(self, weights):
-        """Broadcast the weight vector into num_genes tokens [4]."""
         n = len(self.gene_space)
-        w = torch.tensor(weights, dtype=torch.float32, device=self.device)
-        # Repeat the weight summary across gene positions as the sequence input.
-        seq = w.mean().repeat(n).unsqueeze(0).unsqueeze(-1)  # [1, n, 1]
-        return seq
+        w = torch.as_tensor(weights, dtype=torch.float32, device=self.device)
+        return w.unsqueeze(0).repeat(n, 1).unsqueeze(0)
 
     def forward(self, weights):
         x = self._tokens(weights)
